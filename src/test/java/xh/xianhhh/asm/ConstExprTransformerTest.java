@@ -167,7 +167,14 @@ public final class ConstExprTransformerTest {
         verifyJoinedOperands();
         verifyArrayComparisons();
         verifyLocalStackCompaction();
-        verifyReflectiveMembers();
+        String reflectionSetting = System.getProperty("xh.xianhhh.constexpr.replaceReflection");
+        System.setProperty("xh.xianhhh.constexpr.replaceReflection", "true");
+        try { verifyReflectiveMembers(); }
+        finally {
+            if (reflectionSetting == null) System.clearProperty("xh.xianhhh.constexpr.replaceReflection");
+            else System.setProperty("xh.xianhhh.constexpr.replaceReflection", reflectionSetting);
+        }
+        ReflectCallTest.verify();
         verifyUnusedPrivateFields();
         verifyObjectResults();
         verifyProjectHierarchyFrames();

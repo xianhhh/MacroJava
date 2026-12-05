@@ -44,6 +44,7 @@ public final class ConstExprTransformer {
     private static final String PRESERVE_REFLECTIVE_MEMBERS_PROPERTY =
             "xh.xianhhh.constexpr.preserveReflectiveMembers";
     private static boolean preserveReflectiveMembers;
+    private static boolean replaceReflection;
     private static ConstExprMethodEvaluator METHODS = new ConstExprMethodEvaluator(FIELDS);
     private static ConstExprClassPath CLASS_PATH = new ConstExprClassPath(Collections.<Path>emptyList());
     private static boolean CHECK_LEGIT = true;
@@ -107,6 +108,7 @@ public final class ConstExprTransformer {
         UnsafeConstExprExpression.setFields(FIELDS);
         CHECK_LEGIT = checkLegit;
         preserveReflectiveMembers = configuredBoolean(PRESERVE_REFLECTIVE_MEMBERS_PROPERTY);
+        replaceReflection = configuredBoolean("xh.xianhhh.constexpr.replaceReflection");
         MODE = configuredMode();
         CLASS_PATH = new ConstExprClassPath(classPath);
         METHODS.setClassPath(CLASS_PATH);
@@ -152,6 +154,8 @@ public final class ConstExprTransformer {
                 }
             }
         }
+        for (ClassNode node : nodes)
+            ReflectCallIntrinsic.rewrite(node, ConstExprTransformer::resolveHierarchyClass);
         for (ClassNode node : nodes) {
             boolean classTagged = annotation(node.visibleAnnotations, node.invisibleAnnotations) != null;
             boolean smartClass = MODE == ConstExprMode.SMART || classTagged;
@@ -215,6 +219,7 @@ public final class ConstExprTransformer {
         for (MethodNode method : node.methods)
             if (JumpTransformer.transform(node.name, method)) directJumps.add(method);
         ReferenceParameterTransformer.rewrite(node, PROJECT_CLASSES);
+        ReflectCallIntrinsic.rewrite(node, ConstExprTransformer::resolveHierarchyClass);
         for (MethodNode method : new ArrayList<>(node.methods))
             transformMethod(node, node.sourceFile, method, directJumps.contains(method));
         initializeShapedArrays(node);
@@ -225,6 +230,7 @@ public final class ConstExprTransformer {
         // macroJavaBuild transforms every class in one output directory, so every supported
         // invocation has already become a literal before its declaration is removed.
         removeAnnotations(node);
+        if (replaceReflection) ReflectCallTransformer.rewrite(node);
         ClassWriter writer = hierarchyWriter();
         node.accept(writer);
         return writer.toByteArray();
@@ -752,7 +758,8 @@ public final class ConstExprTransformer {
                                 + " into " + method.name + method.desc);
                 }
             } else if (insn instanceof MethodInsnNode && insn.getOpcode() == Opcodes.INVOKEVIRTUAL) {
-                AbstractInsnNode after = optimizeBody ? foldDirectReflectiveFieldRead(node, method, (MethodInsnNode) insn) : null;
+                AbstractInsnNode after = optimizeBody && replaceReflection
+                        ? foldDirectReflectiveFieldRead(node, method, (MethodInsnNode) insn) : null;
                 if (after == null && optimizeBody) after = foldKnownStringBytes(node, method, (MethodInsnNode) insn);
                 if (after == null && isSmartMode()) after = foldFreshInstanceCall(node, method, (MethodInsnNode) insn);
                 if (after != null) {
@@ -2790,7 +2797,8 @@ public final class ConstExprTransformer {
         for (FieldNode field : node.fields)
             if ((field.access & Opcodes.ACC_SYNTHETIC) != 0 && field.name.startsWith("$constexpr$template$")) return true;
         for (MethodNode method : node.methods)
-            if ((method.access & Opcodes.ACC_SYNTHETIC) != 0 && method.name.startsWith("$constexpr$")) return true;
+            if ((method.access & Opcodes.ACC_SYNTHETIC) != 0 && (method.name.startsWith("$constexpr$")
+                    || method.name.startsWith("$macroJava$reflect$"))) return true;
         return false;
     }
 
@@ -3730,6 +3738,7 @@ public final class ConstExprTransformer {
         FOLDED_INSTANCE_METHODS.clear();
         ARRAY_SHAPES.clear();
         preserveReflectiveMembers = false;
+        replaceReflection = false;
         METHODS = new ConstExprMethodEvaluator(FIELDS);
         CLASS_PATH = new ConstExprClassPath(Collections.<Path>emptyList());
         UnsafeConstExprExpression.clear();

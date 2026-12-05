@@ -297,7 +297,7 @@ public final class ConstExprBuildProcessor {
             command.add(Paths.get(System.getProperty("java.home"), "bin", "java").toString());
             for (String property : new String[] {"checkLegit", "mode", "maxArrayElements",
                     "stepsPerArrayElement", "maxStepLimit", "baseStepLimit", "maxCallDepth", "shareTemplateArray",
-                    "preserveReflectiveMembers"}) {
+                    "preserveReflectiveMembers", "replaceReflection"}) {
                 String value = System.getProperty("xh.xianhhh.constexpr." + property);
                 if (value != null) command.add("-Dxh.xianhhh.constexpr." + property + "=" + value);
             }

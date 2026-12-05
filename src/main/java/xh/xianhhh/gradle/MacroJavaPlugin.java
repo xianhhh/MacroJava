@@ -112,6 +112,8 @@ public final class MacroJavaPlugin implements Plugin<Project> {
                     Boolean.toString(extension.isCheckLegit())));
             task.doFirst(ignored -> task.systemProperty("xh.xianhhh.constexpr.preserveReflectiveMembers",
                     Boolean.toString(extension.isPreserveReflectiveMembers())));
+            task.doFirst(ignored -> task.systemProperty("xh.xianhhh.constexpr.replaceReflection",
+                    Boolean.toString(extension.isReplaceReflection())));
             task.doFirst(ignored -> task.systemProperty("xh.xianhhh.constexpr.mode", extension.getMode().name()));
             task.doFirst(ignored -> task.systemProperty("xh.xianhhh.constexpr.maxCallDepth",
                     Integer.toString(extension.getMaxCallDepth())));

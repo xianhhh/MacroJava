@@ -195,7 +195,23 @@ JUMP.label("done");
 
 仅供已折叠的新对象调用使用的私有实例方法和构造器，在没有存活的项目调用或方法引用需要它们时也会删除。未使用的数组工厂、解码器、模板字段及其初始化指令同样会被裁剪。没有注解且未被引用的私有字段也会删除，`serialVersionUID` 除外。启用反射保护时，带 `@ConstExpr` 的字段也会保留并初始化为计算出的值，以供反射读取。反射若在项目外部的框架中发生，处理器无法从项目字节码中发现，需显式设置 `preserveReflectiveMembers = true`。该保护保证成员可被查找和读取；通过反射修改 `@ConstExpr` 字段后，已内联的读取仍是编译期值。
 
-运行期反射读取也会在可证明安全的形态下改写：同类 `public static` 字段通过 `类名.class.getDeclaredField("固定名称").getX(null)` 直接读取时，生成 `GETSTATIC`。同类方法若只用动态名称查找静态字段，立即 `setAccessible(true)` 并调用 `get(null)`，且没有把 `Field` 对象传给其他代码，会为最多 16 个字段生成直接读取分支；未知名称仍走原反射路径。方法反射、对象字段、逃逸的 `Field` 对象和其他动态形态保持原调用。直接分支会跳过反射 API 的访问检查；依赖 `SecurityManager` 或反射调用拦截行为的代码不应使用这种优化。
+普通反射替换为可选功能，默认关闭：通过 `macroJava { replaceReflection = true }` 开启；直接调用 `ConstExprBuildProcessor` 时使用 `-Dxh.xianhhh.constexpr.replaceReflection=true`。该开关同时控制原有静态字段反射优化和新增反射分派桥，与成员保留设置独立。关闭时普通反射调用保持原样，显式 `ReflectCall` 标记仍然替换。
+
+开启后，运行期 `Method.invoke`、`Field.get/set` 以及八种基本类型字段 getter/setter 会生成同类 ASM 分派桥。桥接方法检查成员身份、访问权限、接收者、参数数量与基本类型拓宽转换，再执行直接成员指令。静态调用忽略接收者，实例方法保留虚分派，`Method.invoke` 的目标异常仍包装为 `InvocationTargetException`。final 字段写入、其他声明类、不兼容参数等情况回退至原反射调用。每个桥最多处理 32 个方法（每个最多 16 个参数）或 64 个字段；接口中的普通反射调用保留原实现。原有的固定名称静态字段读取和小规模动态名称静态字段分派继续支持。
+
+### 显式 ReflectCall 调用
+
+新增 `xh.xianhhh.macro.ReflectCall`，在 `SMART`、`TAG` 模式以及 constexpr 方法内均可使用：
+
+```java
+Long result = ReflectCall.invokeStaticMethod(Example.class, "sum", "(JI)J", 5L, 2);
+String text = ReflectCall.invokeMethod(Example.class, instance, "echo",
+        "(Ljava/lang/String;)Ljava/lang/String;", "hello");
+Long count = ReflectCall.<Long>getStaticFieldValue(Example.class, "count");
+Integer value = ReflectCall.<Integer>getFieldValue(Example.class, instance, "value");
+```
+
+类、成员名、JVM 方法描述符必须直接写为字面量；接收者和实参允许使用运行期值。描述符包含返回类型，精确区分重载。基本类型结果自动装箱，void 返回 `null`。转换会移除标记调用，生成 `INVOKESTATIC`、`INVOKEVIRTUAL`、`INVOKEINTERFACE`、`GETSTATIC` 或 `GETFIELD`。元数据不确定、成员不可访问或静态/实例不匹配会在构建时报错。支持同类私有成员和可访问的继承成员，暂不支持跨包 protected 访问和接口私有方法。目标字节码须位于项目/编译类路径或属于平台类。目标异常按普通 JVM 调用直接传播。未执行转换时，这些标记抛出 `IllegalStateException`。泛型类型参数不会把不兼容的字段或返回值自动转换成指定类型。
 
 在 `SMART` 模式下，直接创建的对象也可能折叠：构造器只能初始化对象自身字段，实例方法必须是无副作用的标量计算。例如，`new Scale(7).apply(3)` 可变为 `21`，并删除对象分配与调用。局部接收者必须只赋值一次且不被复用。依赖身份哈希、静态状态、回调或构造器副作用的调用会留在运行期。
 
@@ -227,6 +243,7 @@ macroJava {
     shareTemplateArray = true
     checkLegit = true
     preserveReflectiveMembers = false // 外部框架使用反射时设为 true
+    replaceReflection = false // 可选普通反射优化；不影响 ReflectCall 替换
 }
 ```
 

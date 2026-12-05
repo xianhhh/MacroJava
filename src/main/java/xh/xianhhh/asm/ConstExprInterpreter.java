@@ -141,8 +141,14 @@ final class ConstExprInterpreter {
                 case Opcodes.INSTANCEOF: {
                     ConstExprValue value = stack.pop();
                     String target = ((TypeInsnNode) instruction).desc.replace('/', '.');
-                    boolean matches = value.value != null;
-                    if (matches) try { matches = Class.forName(target).isInstance(value.value); }
+                    boolean matches = value instanceof ConstExprArrayValue || value.value != null;
+                    if (matches) try {
+                        Class<?> targetClass = Class.forName(target, false, ConstExprInterpreter.class.getClassLoader());
+                        if (value instanceof ConstExprArrayValue)
+                            matches = targetClass.isAssignableFrom(Class.forName(value.descriptor.replace('/', '.'),
+                                    false, ConstExprInterpreter.class.getClassLoader()));
+                        else matches = targetClass.isInstance(value.value);
+                    }
                     catch (ClassNotFoundException error) { matches = ("L" + ((TypeInsnNode) instruction).desc + ";").equals(value.descriptor); }
                     stack.push(new ConstExprValue("I", matches ? 1 : 0));
                     break;
@@ -310,7 +316,7 @@ final class ConstExprInterpreter {
                 }
                 case Opcodes.IFNULL: case Opcodes.IFNONNULL: {
                     ConstExprValue value = stack.pop();
-                    boolean isNull = value.value == null;
+                    boolean isNull = !(value instanceof ConstExprArrayValue) && value.value == null;
                     if ((opcode == Opcodes.IFNULL && isNull) || (opcode == Opcodes.IFNONNULL && !isNull)) pc = label(labels, ((JumpInsnNode) instruction).label, owner, method);
                     break;
                 }

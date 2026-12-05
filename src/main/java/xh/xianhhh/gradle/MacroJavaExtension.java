@@ -12,6 +12,7 @@ public class MacroJavaExtension {
     private boolean shareTemplateArray;
     private boolean checkLegit = true;
     private boolean preserveReflectiveMembers;
+    private boolean replaceReflection;
     private ConstExprMode mode = ConstExprMode.SMART;
     private int maxCallDepth = 4096;
     private int workers;
@@ -70,6 +71,9 @@ public class MacroJavaExtension {
     }
 
     public boolean isPreserveReflectiveMembers() { return preserveReflectiveMembers; }
+    /** Opt in to fast paths for ordinary java.lang.reflect calls; ReflectCall is independent. */
+    public boolean isReplaceReflection() { return replaceReflection; }
+    public void setReplaceReflection(boolean replaceReflection) { this.replaceReflection = replaceReflection; }
     public void setPreserveReflectiveMembers(boolean preserveReflectiveMembers) {
         this.preserveReflectiveMembers = preserveReflectiveMembers;
     }

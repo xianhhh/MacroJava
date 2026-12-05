@@ -183,7 +183,23 @@ Annotated static methods in dependency JARs are discovered at call sites. Inheri
 
 After transformation, private static helpers used only by folded calls, their unused callers, and unused generated factories, decoders, fields, and initialization code are pruned. Live runtime calls and method references retain their targets. Nonprivate methods remain available to external callers. Project bytecode using `Class.getDeclared*`, reflection APIs, or MethodHandle lookups conservatively retains private members. For reflection in external frameworks, set `preserveReflectiveMembers = true`; annotated fields then retain their computed values for reflection. Inlined reads still have their compile-time values after a reflective field mutation.
 
-Some safe reflective static-field reads are rewritten as `GETSTATIC`: fixed-name same-class public fields, or up to 16 dynamic-name fields when a same-class lookup immediately calls `setAccessible(true)` and `get(null)` without escaping the `Field`. Unknown names keep the reflective path. Method reflection, instance fields, and escaping `Field` objects are unchanged. Direct branches bypass reflection access checks, so avoid this optimization when code depends on `SecurityManager` or reflection interception.
+Ordinary reflection replacement is opt-in: set `macroJava { replaceReflection = true }` (default `false`), or pass `-Dxh.xianhhh.constexpr.replaceReflection=true` when invoking `ConstExprBuildProcessor` directly. This controls both the existing static-field optimizations and new reflection bridges, independently of member preservation. When disabled, ordinary reflection calls remain intact; explicit `ReflectCall` markers are still replaced.
+
+When enabled, runtime `Method.invoke`, `Field.get/set`, and all eight primitive field getter/setter variants use generated same-class ASM dispatch bridges. Bridges validate member identity, access, receiver, argument count and primitive widening before issuing direct JVM member instructions. Static calls ignore the supplied receiver, instance methods retain virtual dispatch, and target exceptions from `Method.invoke` remain wrapped in `InvocationTargetException`. Final field writes, other declaring classes, incompatible arguments and unsupported cases keep the original reflection path. Class bridges consider up to 32 methods (at most 16 parameters each) and 64 fields; interface callers keep reflection. Existing fixed-name static field reads and small dynamic-name static field dispatch remain supported.
+
+### Explicit ReflectCall markers
+
+`xh.xianhhh.macro.ReflectCall` offers explicit direct calls in both `SMART` and `TAG` modes, including inside constexpr methods:
+
+```java
+Long result = ReflectCall.invokeStaticMethod(Example.class, "sum", "(JI)J", 5L, 2);
+String text = ReflectCall.invokeMethod(Example.class, instance, "echo",
+        "(Ljava/lang/String;)Ljava/lang/String;", "hello");
+Long count = ReflectCall.<Long>getStaticFieldValue(Example.class, "count");
+Integer value = ReflectCall.<Integer>getFieldValue(Example.class, instance, "value");
+```
+
+The class, member name and JVM method descriptor must be direct literals; receivers and arguments may be runtime values. Descriptors include the return type and select overloads exactly. Primitive results are boxed; void returns `null`. Transformation emits `INVOKESTATIC`, `INVOKEVIRTUAL`, `INVOKEINTERFACE`, `GETSTATIC` or `GETFIELD`, removing the marker call. Invalid metadata, inaccessible members and static/instance mismatches fail the build. Same-class private members and accessible inherited members are supported; cross-package protected access and private interface methods are currently rejected. Targets must have bytecode on the project/compile classpath or be platform classes. Target exceptions propagate directly, following ordinary JVM invocation semantics. Without transformation these markers throw `IllegalStateException`. Declaring a generic result type does not convert an incompatible field or return type.
 
 Method cleanup removes redundant constant push/pop pairs, discarded local loads, and ineffective same-slot reads/writes. It propagates local copies in branchless methods when the source stays unchanged and the destination is assigned once, removes unread pure arithmetic stores, and combines literals in consecutive `int`/`long` additions. It preserves floating-point order and expressions that may throw or have effects. In `SMART` mode, simple direct object constructions and side-effect-free scalar instance calls can fold, such as `new Scale(7).apply(3)` becoming `21`; identity-dependent or effectful calls remain at runtime.
 

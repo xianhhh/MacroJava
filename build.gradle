@@ -50,3 +50,6 @@ tasks.register('benchmarkMacroJava', JavaExec) {
 }
 
 tasks.named('check') { dependsOn tasks.named('verifyMacroJava') }
+
+// Regression programs run through verifyMacroJava rather than a JUnit engine.
+tasks.named('test') { failOnNoDiscoveredTests = false }
