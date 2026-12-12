@@ -201,6 +201,8 @@ JUMP.label("done");
 
 ### 显式 ReflectCall 调用
 
+`macroJava { checkAccessible = true }` 默认在构建时检查目标成员访问权限。设为 `false` 可跳过 `ReflectCall` 的这项检查；直接调用处理器时使用 `-Dxh.xianhhh.constexpr.checkAccessible=false`。该配置独立于 `replaceReflection`，不影响普通反射的运行时 `canAccess` 检查，也不会改变 JVM 访问规则：跨类访问私有成员仍可能在运行时抛出 `IllegalAccessError`。
+
 新增 `xh.xianhhh.macro.ReflectCall`，在 `SMART`、`TAG` 模式以及 constexpr 方法内均可使用：
 
 ```java
@@ -244,6 +246,7 @@ macroJava {
     checkLegit = true
     preserveReflectiveMembers = false // 外部框架使用反射时设为 true
     replaceReflection = false // 可选普通反射优化；不影响 ReflectCall 替换
+    checkAccessible = true // 构建时检查 ReflectCall 目标成员的访问权限
 }
 ```
 

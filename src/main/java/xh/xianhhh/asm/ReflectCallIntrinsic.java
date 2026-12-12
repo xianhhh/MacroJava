@@ -77,10 +77,10 @@ final class ReflectCallIntrinsic implements Opcodes {
         Member member = find(target, name, descriptor, invoke, resolve, new HashSet<>());
         if (member == null || name.startsWith("<"))
             throw error(owner, method, "unresolved member: " + targetName + "." + name + (invoke ? descriptor : ""));
-        if (((member.access & ACC_STATIC) != 0) != isStatic)
+        if (((member.access & ACC_STATIC) == 0) == isStatic)
             throw error(owner, method, "static/instance mismatch: " + name);
         // Cross-package protected receiver constraints require additional type proof.
-        if (!accessible(owner, member.owner, member.access))
+        if (checkAccessible() && !accessible(owner, member.owner, member.access))
             throw error(owner, method, "member is not accessible from caller: " + member.owner.name + "." + name);
         if (invoke && (member.owner.access & ACC_INTERFACE) != 0 && (member.access & ACC_PRIVATE) != 0)
             throw error(owner, method, "private interface methods are not supported: " + name);
@@ -147,6 +147,13 @@ final class ReflectCallIntrinsic implements Opcodes {
         if (isStatic) return;
         code.add(new VarInsnNode(ALOAD, slot));
         code.add(new TypeInsnNode(CHECKCAST, owner));
+    }
+
+    private static boolean checkAccessible() {
+        String value = System.getProperty("xh.xianhhh.constexpr.checkAccessible");
+        if (value == null || value.trim().isEmpty() || "true".equalsIgnoreCase(value)) return true;
+        if ("false".equalsIgnoreCase(value)) return false;
+        throw new ConstExprException("System property xh.xianhhh.constexpr.checkAccessible must be true or false: " + value);
     }
 
     private static boolean accessible(ClassNode caller, ClassNode owner, int access) {

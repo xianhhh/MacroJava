@@ -189,6 +189,8 @@ When enabled, runtime `Method.invoke`, `Field.get/set`, and all eight primitive 
 
 ### Explicit ReflectCall markers
 
+`macroJava { checkAccessible = true }` enables build-time member accessibility checking (the default). Set it to `false` to skip that check for `ReflectCall`; direct processor invocations use `-Dxh.xianhhh.constexpr.checkAccessible=false`. This does not change JVM access rules: inaccessible runtime accesses can still throw `IllegalAccessError`. It is independent of `replaceReflection` and does not disable ordinary reflection's runtime `canAccess` checks.
+
 `xh.xianhhh.macro.ReflectCall` offers explicit direct calls in both `SMART` and `TAG` modes, including inside constexpr methods:
 
 ```java

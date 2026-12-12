@@ -13,10 +13,12 @@ public class MacroJavaExtension {
     private boolean checkLegit = true;
     private boolean preserveReflectiveMembers;
     private boolean replaceReflection;
+    private boolean checkAccessible = true;
     private ConstExprMode mode = ConstExprMode.SMART;
     private int maxCallDepth = 4096;
     private int workers;
     private boolean showProgress;
+
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -73,6 +75,9 @@ public class MacroJavaExtension {
     public boolean isPreserveReflectiveMembers() { return preserveReflectiveMembers; }
     /** Opt in to fast paths for ordinary java.lang.reflect calls; ReflectCall is independent. */
     public boolean isReplaceReflection() { return replaceReflection; }
+    /** Check ReflectCall member accessibility during transformation. */
+    public boolean isCheckAccessible() { return checkAccessible; }
+    public void setCheckAccessible(boolean checkAccessible) { this.checkAccessible = checkAccessible; }
     public void setReplaceReflection(boolean replaceReflection) { this.replaceReflection = replaceReflection; }
     public void setPreserveReflectiveMembers(boolean preserveReflectiveMembers) {
         this.preserveReflectiveMembers = preserveReflectiveMembers;

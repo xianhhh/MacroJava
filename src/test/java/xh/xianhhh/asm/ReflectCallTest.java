@@ -11,6 +11,7 @@ import java.util.*;
 /** Behavioral and structural regression coverage for both reflection APIs. */
 public final class ReflectCallTest {
     public static void verify() throws Exception {
+        verifyAccessibilityOption();
         String property = "xh.xianhhh.constexpr.mode";
         String previous = System.getProperty(property);
         String reflectionProperty = "xh.xianhhh.constexpr.replaceReflection";
@@ -230,6 +231,67 @@ public final class ReflectCallTest {
         } catch (ConstExprException expected) {
             if (!expected.getMessage().contains("direct literals")) throw expected;
         } finally { ConstExprTransformer.clear(); }
+    }
+
+    private static void verifyAccessibilityOption() throws Exception {
+        xh.xianhhh.gradle.MacroJavaExtension extension = new xh.xianhhh.gradle.MacroJavaExtension();
+        if (!extension.isCheckAccessible()) throw new AssertionError("checkAccessible default must be true");
+        extension.setCheckAccessible(false);
+        if (extension.isCheckAccessible()) throw new AssertionError("checkAccessible setter ignored");
+        Path directory = Files.createTempDirectory("reflect-accessible-option");
+        Path target = directory.resolve("AccessTarget.java");
+        Path caller = directory.resolve("AccessCaller.java");
+        Files.write(target, ("public class AccessTarget { private static int secret=7;"
+                + " private static int hidden(int x) { return x; } }").getBytes(StandardCharsets.UTF_8));
+        Files.write(caller, ("import xh.xianhhh.macro.ReflectCall; public class AccessCaller {"
+                + " public static Object field() { return ReflectCall.getStaticFieldValue(AccessTarget.class,\"secret\"); }"
+                + " public static Object method(int x) { return ReflectCall.invokeStaticMethod(AccessTarget.class,\"hidden\",\"(I)I\",x); } }")
+                .getBytes(StandardCharsets.UTF_8));
+        int status = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-classpath",
+                System.getProperty("java.class.path"), "-d", directory.toString(), target.toString(), caller.toString());
+        if (status != 0) throw new AssertionError("accessibility fixture compilation failed");
+        List<byte[]> inputs = Arrays.asList(Files.readAllBytes(directory.resolve("AccessTarget.class")),
+                Files.readAllBytes(directory.resolve("AccessCaller.class")));
+        String property = "xh.xianhhh.constexpr.checkAccessible";
+        String previous = System.getProperty(property);
+        try {
+            for (String setting : new String[]{null, "true", "false", "invalid"}) {
+                if (setting == null) System.clearProperty(property); else System.setProperty(property, setting);
+                try {
+                    ConstExprTransformer.preScan(inputs);
+                    if (!"false".equals(setting)) throw new AssertionError("accessibility check skipped: " + setting);
+                    byte[] output = new ConstExprTransformer().transform(inputs.get(1));
+                    ClassNode node = new ClassNode();
+                    new ClassReader(output).accept(node, 0);
+                    boolean field = false, method = false;
+                    for (MethodNode m : node.methods) for (AbstractInsnNode insn : m.instructions) {
+                        if (insn instanceof FieldInsnNode) {
+                            FieldInsnNode f = (FieldInsnNode) insn;
+                            field |= f.owner.equals("AccessTarget") && f.name.equals("secret");
+                        }
+                        if (insn instanceof MethodInsnNode) {
+                            MethodInsnNode call = (MethodInsnNode) insn;
+                            if (call.owner.equals("xh/xianhhh/macro/ReflectCall")) throw new AssertionError("marker survived");
+                            method |= call.owner.equals("AccessTarget") && call.name.equals("hidden");
+                        }
+                    }
+                    if (!field || !method) throw new AssertionError("unchecked direct accesses missing");
+                } catch (ConstExprException expected) {
+                    if ("false".equals(setting)) throw expected;
+                    String message = expected.getMessage();
+                    if (!message.contains("not accessible") && !message.contains("must be true or false")) throw expected;
+                } finally { ConstExprTransformer.clear(); }
+            }
+            System.setProperty(property, "false");
+            Path parallel = directory.resolve("parallel");
+            ConstExprBuildProcessor.main(new String[]{directory.toString(), parallel.toString(), "--workers=2"});
+            if (!Files.exists(parallel.resolve("AccessCaller.class")))
+                throw new AssertionError("parallel unchecked transform failed");
+        } finally {
+            if (previous == null) System.clearProperty(property); else System.setProperty(property, previous);
+            ConstExprTransformer.clear();
+        }
+        System.out.println("checkAccessible: default/true reject; false emits direct field/method instructions; parallel propagation OK");
     }
 
     private interface Checked { void run() throws Exception; }
