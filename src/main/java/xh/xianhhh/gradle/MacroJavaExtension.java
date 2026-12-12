@@ -18,6 +18,42 @@ public class MacroJavaExtension {
     private int maxCallDepth = 4096;
     private int workers;
     private boolean showProgress;
+    private int inlineMaxAllocatedElements = 65536;
+    public int getInlineMaxAllocatedElements() { return inlineMaxAllocatedElements; }
+    public void setInlineMaxAllocatedElements(int value) { inlineMaxAllocatedElements = positiveInline(value); }
+    private int inlineMaxDepth = 32;
+    private int inlineMaxSteps = 100_000;
+    private int inlineTimeoutMillis = 1000;
+    public int getInlineMaxDepth() { return inlineMaxDepth; }
+    public void setInlineMaxDepth(int value) { inlineMaxDepth = positiveInline(value); }
+    public int getInlineMaxSteps() { return inlineMaxSteps; }
+    public void setInlineMaxSteps(int value) { inlineMaxSteps = positiveInline(value); }
+    public int getInlineTimeoutMillis() { return inlineTimeoutMillis; }
+    public void setInlineTimeoutMillis(int value) { inlineTimeoutMillis = positiveInline(value); }
+    private static int positiveInline(int value) {
+        if (value < 1) throw new IllegalArgumentException("inline budget must be positive");
+        return value;
+    }
+    private boolean inline = true;
+    private int inlineMaxInstructions = 128;
+    private int inlineMaxGrowth = 1024;
+    private String inlineExclude = "";
+
+    public boolean isInline() { return inline; }
+    public void setInline(boolean value) { inline = value; }
+    public int getInlineMaxInstructions() { return inlineMaxInstructions; }
+    public void setInlineMaxInstructions(int value) {
+        if (value < 1) throw new IllegalArgumentException("inlineMaxInstructions must be positive");
+        inlineMaxInstructions = value;
+    }
+    public int getInlineMaxGrowth() { return inlineMaxGrowth; }
+    public void setInlineMaxGrowth(int value) {
+        if (value < 1) throw new IllegalArgumentException("inlineMaxGrowth must be positive");
+        inlineMaxGrowth = value;
+    }
+    public String getInlineExclude() { return inlineExclude; }
+    public void setInlineExclude(String value) { inlineExclude = value == null ? "" : value; }
+
 
 
     public boolean isEnabled() { return enabled; }

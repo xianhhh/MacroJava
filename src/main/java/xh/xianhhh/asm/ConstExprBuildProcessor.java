@@ -150,6 +150,13 @@ public final class ConstExprBuildProcessor {
                 if (report.getParent() != null) Files.createDirectories(report.getParent());
                 Files.write(report, text.toString().getBytes(StandardCharsets.UTF_8));
             }
+            if (report != null) {
+                String filename = report.getFileName().toString();
+                int dot = filename.lastIndexOf('.');
+                Path inlineReport = report.resolveSibling((dot < 0 ? filename : filename.substring(0, dot)) + "-inline.tsv");
+                Files.write(inlineReport, InlineDiagnostics.report().getBytes(StandardCharsets.UTF_8));
+            }
+            progress(showProgress, InlineDiagnostics.summary());
             if (!dryRun) {
                 progress(showProgress, "writing " + transformed.size() + " classes");
                 if (!normalizedInput.equals(normalizedOutput) && Files.exists(output)) {
@@ -236,6 +243,7 @@ public final class ConstExprBuildProcessor {
                 reportRemovedMembers(showProgress, classes.get(index), transformed);
                 timings.append(relative).append('\t').append(nanos).append('\n');
             }
+            Files.write(state.resolveSibling("inline.tsv"), InlineDiagnostics.snapshot(), StandardCharsets.UTF_8);
             ConstExprTransformer.writePruningState(state);
             Files.write(times, timings.toString().getBytes(StandardCharsets.UTF_8));
         } finally {
@@ -297,7 +305,8 @@ public final class ConstExprBuildProcessor {
             command.add(Paths.get(System.getProperty("java.home"), "bin", "java").toString());
             for (String property : new String[] {"checkLegit", "mode", "maxArrayElements",
                     "stepsPerArrayElement", "maxStepLimit", "baseStepLimit", "maxCallDepth", "shareTemplateArray",
-                    "preserveReflectiveMembers", "replaceReflection", "checkAccessible"}) {
+                    "preserveReflectiveMembers", "replaceReflection", "checkAccessible", "inline",
+                    "inlineMaxAllocatedElements", "inlineMaxInstructions", "inlineMaxGrowth", "inlineExclude", "inlineMaxDepth", "inlineMaxSteps", "inlineTimeoutMillis"}) {
                 String value = System.getProperty("xh.xianhhh.constexpr." + property);
                 if (value != null) command.add("-Dxh.xianhhh.constexpr." + property + "=" + value);
             }
@@ -347,6 +356,7 @@ public final class ConstExprBuildProcessor {
                 nanos.set(index, byName.get(relative.toString().replace('\\', '/')));
             }
             ConstExprTransformer.readPruningState(directory.resolve("state.bin"));
+            InlineDiagnostics.merge(Files.readAllLines(directory.resolve("inline.tsv"), StandardCharsets.UTF_8));
         }
         return new ParallelResult(transformed, nanos, scanNanos);
     }

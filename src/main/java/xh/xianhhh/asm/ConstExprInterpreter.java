@@ -24,10 +24,19 @@ final class ConstExprInterpreter {
 
     private final Map<String, ConstExprValue> fields;
     private final MethodResolver methods;
+    private final Runnable instructionBudget;
+    private final java.util.function.LongConsumer allocationBudget;
 
     ConstExprInterpreter(Map<String, ConstExprValue> fields, MethodResolver methods) {
+        this(fields, methods, null, null);
+    }
+
+    ConstExprInterpreter(Map<String, ConstExprValue> fields, MethodResolver methods, Runnable instructionBudget,
+                         java.util.function.LongConsumer allocationBudget) {
+        this.allocationBudget = allocationBudget;
         this.fields = fields;
         this.methods = methods;
+        this.instructionBudget = instructionBudget;
     }
 
     ConstExprValue execute(String owner, MethodNode method, ConstExprValue receiver, List<ConstExprValue> arguments) {
@@ -55,6 +64,7 @@ final class ConstExprInterpreter {
         long stepsPerArrayElement = configuredLong(STEPS_PER_ARRAY_ELEMENT_PROPERTY,
                 DEFAULT_STEPS_PER_ARRAY_ELEMENT, 0L);
         while (pc < instructions.length) {
+            if (instructionBudget != null) instructionBudget.run();
             if (++steps > stepLimit) fail(owner, method, "Execution step limit exceeded (" + stepLimit + ")");
             AbstractInsnNode instruction = instructions[pc++];
             if (instruction instanceof LineNumberNode) {
@@ -135,6 +145,7 @@ final class ConstExprInterpreter {
                 case Opcodes.BIPUSH: case Opcodes.SIPUSH: stack.push(new ConstExprValue("I", ((IntInsnNode) instruction).operand)); break;
                 case Opcodes.NEW: {
                     TypeInsnNode type = (TypeInsnNode) instruction;
+                    allocate(1);
                     stack.push(new ConstExprValue("L" + type.desc + ";", new ConstExprHeapObject(type.desc)));
                     break;
                 }
@@ -172,6 +183,7 @@ final class ConstExprInterpreter {
                     if (count < 0) fail(owner, method, "Array length must not be negative");
                     int maximum = maxArrayElements();
                     if (count > maximum) fail(owner, method, "Array length exceeds the compile-time limit: " + count + " (limit " + maximum + ")");
+                    allocate(Math.max(0, count) + 1L);
                     List<ConstExprValue> values = new ArrayList<ConstExprValue>(count);
                     String component = type.desc.startsWith("[") ? type.desc : "L" + type.desc + ";";
                     for (int index = 0; index < count; index++) values.add(defaultValue(component));
@@ -398,7 +410,7 @@ final class ConstExprInterpreter {
     private static ConstExprValue longOp(Deque<ConstExprValue> stack, int opcode) { long right=longValue(stack.pop().value), left=longValue(stack.pop().value); long v; switch(opcode){case Opcodes.LADD:v=left+right;break;case Opcodes.LSUB:v=left-right;break;case Opcodes.LMUL:v=left*right;break;case Opcodes.LDIV:v=left/right;break;default:v=left%right;} return new ConstExprValue("J",v); }
     private static ConstExprValue floatOp(Deque<ConstExprValue> stack, int opcode) { float right=((Number)stack.pop().value).floatValue(), left=((Number)stack.pop().value).floatValue(); float v; switch(opcode){case Opcodes.FADD:v=left+right;break;case Opcodes.FSUB:v=left-right;break;case Opcodes.FMUL:v=left*right;break;case Opcodes.FDIV:v=left/right;break;default:v=left%right;} return new ConstExprValue("F",v); }
     private static ConstExprValue doubleOp(Deque<ConstExprValue> stack, int opcode) { double right=((Number)stack.pop().value).doubleValue(), left=((Number)stack.pop().value).doubleValue(); double v; switch(opcode){case Opcodes.DADD:v=left+right;break;case Opcodes.DSUB:v=left-right;break;case Opcodes.DMUL:v=left*right;break;case Opcodes.DDIV:v=left/right;break;default:v=left%right;} return new ConstExprValue("D",v); }
-    private static ConstExprArrayValue newArray(IntInsnNode instruction, ConstExprValue length, String owner, MethodNode method) {
+    private ConstExprArrayValue newArray(IntInsnNode instruction, ConstExprValue length, String owner, MethodNode method) {
         int count = ((Number) length.value).intValue();
         if (count < 0) fail(owner, method, "Array length must not be negative");
         int maximum = maxArrayElements();
@@ -413,21 +425,26 @@ final class ConstExprInterpreter {
         Object zero;
         if ("Z".equals(component)) zero=false; else if ("J".equals(component)) zero=0L;
         else if ("F".equals(component)) zero=0F; else if ("D".equals(component)) zero=0D; else zero=0;
+        allocate(Math.max(0, count) + 1L);
         List<ConstExprValue> values = new ArrayList<>(count);
         for (int index = 0; index < count; index++) values.add(new ConstExprValue(component, zero));
         return ConstExprArrayValue.mutable("[" + component, values);
     }
 
-    private static ConstExprArrayValue multiArray(String descriptor, int[] lengths, int depth, String owner, MethodNode method) {
+    private ConstExprArrayValue multiArray(String descriptor, int[] lengths, int depth, String owner, MethodNode method) {
         int count = lengths[depth];
         if (count < 0 || count > maxArrayElements()) fail(owner, method, "Invalid array length: " + count);
         String component = descriptor.substring(1);
+        allocate(Math.max(0, count) + 1L);
         List<ConstExprValue> values = new ArrayList<ConstExprValue>(count);
         for (int i = 0; i < count; i++) {
             if (depth + 1 < lengths.length) values.add(multiArray(component, lengths, depth + 1, owner, method));
             else values.add(defaultValue(component));
         }
         return ConstExprArrayValue.mutable(descriptor, values);
+    }
+    private void allocate(long elements) {
+        if (allocationBudget != null) allocationBudget.accept(elements);
     }
     static int maxArrayElements() {
         String configured = System.getProperty(MAX_ARRAY_ELEMENTS_PROPERTY);

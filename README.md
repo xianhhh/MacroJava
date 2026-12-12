@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 MacroJava is a Gradle plugin that transforms Java bytecode after compilation. It provides `@ConstExpr` constant inlining and `GOTO`/`JUMP` branches. Building and running the plugin requires JDK 17. The transformer preserves the input class-file version and supports Java 8 or newer bytecode.
 
-See [instance/README.md](instance/README.md) for runnable examples, a reading guide, selecting individual examples, and verifying all six with `check`.
+See [instance/README.md](instance/README.md) for runnable examples, a reading guide, selecting individual examples, and verifying all seven with `check`.
 
 ## Installation and usage
 
@@ -108,6 +108,24 @@ final class BuildValues {
 
 See also the [optimization comparison](OPTIMIZATION_PASSES.md), [example project](instance/src/main/java/xh/xianhhh/Main.java), [license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md), and [CI build](.github/workflows/ci.yml).
 
+## Compile-time assertions
+
+Annotate a no-argument `static boolean` method with `@CompileAssert`. The transformer executes its body during the build even if nothing calls it. A false result or evaluation failure fails the build. No additional `@ConstExpr` is required; assertions run in SMART and TAG modes with either `checkLegit` setting.
+
+```java
+@ConstExpr("8080")
+private static int port;
+
+@CompileAssert(message = "port must be between 1 and 65535")
+private static boolean validPort() {
+    return port >= 1 && port <= 65535;
+}
+```
+
+Use ordinary Java conditions, `@ConstExpr` fields/arrays, and evaluable helper methods. For configuration checks, read a build setting with `@ConstExpr(build = "...")` and test that field. Runtime-only fields, exceptions and unsupported bytecode fail evaluation instead of silently passing.
+
+Declaration errors are attached to the method by the annotation processor. Evaluation diagnostics include the source file, first method-body line, method signature, custom message and reason; without debug line data they fall back to class/method names. Multiple failed checks are reported together. Assertions are evaluated only for classes in the transformation input, not all dependency JARs. Successful transformation removes the annotation without inserting runtime calls. The original method follows normal pruning rules. Plain javac checks declarations only; build-time evaluation requires the MacroJava transformer. See [BuildChecks.java](instance/src/main/java/xh/xianhhh/BuildChecks.java).
+
 ## Constant propagation
 
 In SMART mode, constant-argument scalar numeric calls to `Math` and `StrictMath` are folded, including floating-point methods such as `sin`, `fma`, and `copySign`; `random()` remains a runtime call. Emitted `float` and `double` constants retain the computed raw bits, including negative zero. Platform-dependent `Math` results reflect the build JDK. Static numeric methods from third-party classpath entries are also folded when their bytecode consists only of numeric operations and recursively verifiable pure calls. Calls with dynamic arguments, runtime exceptions, side effects, or unverified bytecode remain at runtime. This can cover qualifying math helpers in libraries such as `org.joml`, but does not fold arbitrary object operations.
@@ -191,6 +209,11 @@ When enabled, runtime `Method.invoke`, `Field.get/set`, and all eight primitive 
 
 ### Explicit ReflectCall markers
 
+Construct objects with `Example obj = ReflectCall.newInstance(Example.class, "(I)V", 7)`. The class and constructor descriptor must be literals; the descriptor returns `V`, while the API returns the new object. The marker emits `NEW`, `DUP`, and `INVOKESPECIAL <init>`. Constructors are resolved only on the target class, never inherited. Same-class private constructors work; `checkAccessible` controls build-time checks, and JVM access rules still apply. Interfaces, abstract classes, and enums are rejected. Arguments evaluate once in order and support unboxing and widening. A count/type mismatch throws `IllegalArgumentException`; constructor exceptions propagate directly. For no arguments, omit them or pass `(Object[]) null`; pass an array as `(Object) array` to keep it as one argument. This marker works independently of `replaceReflection` and can participate in evaluable `@ConstExpr` object construction.
+
+Use the void markers `ReflectCall.setStaticFieldValue(Example.class, "count", 42L)` and `ReflectCall.setFieldValue(Example.class, instance, "value", 7)` for `PUTSTATIC` and `PUTFIELD`. Only non-final fields are writable; `checkAccessible` applies. Values unbox and may widen, but never narrow. Reference fields accept compatible objects or null. Invalid values, including null for a primitive, throw `IllegalArgumentException`; a null receiver throws `NullPointerException`, and a receiver of the wrong type throws `ClassCastException`. Receiver and value expressions run once, left to right. These markers also work with `replaceReflection = false`, and writes to newly created objects can participate in `@ConstExpr` evaluation.
+
+
 Class-level `@ConstExpr` also folds calls through helpers using `Class.getDeclaredField/getField`, `Field.setAccessible`, and `Field.get/getX` when the named project/dependency field is `static final` with a class-file constant and its declaring class/superclasses require no runtime initialization. Resolution reads bytecode without loading or initializing the target. Mutable fields, inaccessible reads, narrowing conversions, and initialization-sensitive reads retain their runtime calls. This compile-time evaluation is independent of the optional runtime `replaceReflection` dispatch.
 
 `macroJava { checkAccessible = true }` enables build-time member accessibility checking (the default). Set it to `false` to skip that check for `ReflectCall`; direct processor invocations use `-Dxh.xianhhh.constexpr.checkAccessible=false`. This does not change JVM access rules: inaccessible runtime accesses can still throw `IllegalAccessError`. It is independent of `replaceReflection` and does not disable ordinary reflection's runtime `canAccess` checks.
@@ -254,3 +277,29 @@ With `showProgress = true`, the build log shows processed classes, replaced call
 When calling `ConstExprBuildProcessor` directly, enable protection for external reflection with `-Dxh.xianhhh.constexpr.preserveReflectiveMembers=true`. Reflection inside the project is detected automatically. Each worker runs in its own JVM. Automatic mode is serial below 32 classes or 256 KiB of bytecode and uses up to eight workers for larger inputs. Worker scan and transformation times are summed in `scanNanos` and `transformNanos`; `wallNanos` is elapsed processor time.
 
 `mode = ConstExprMode.TAG` handles only explicitly marked methods; `mode = ConstExprMode.SMART` discovers eligible static methods. Defaults are `8_388_608` for `maxArrayElements`, `24` for `stepsPerArrayElement`, `300_000_000` for `maxStepLimit`, and `100_000_000` for `baseStepLimit`. Direct processor calls can set the corresponding `xh.xianhhh.constexpr.*` JVM properties, including `shareTemplateArray`. When sharing is enabled, callers must treat returned primitive array templates as read-only.
+
+## Dev: optional instance inlining
+
+SMART discovers candidates; `@Inline` on a caller class/method opts in under TAG. `@KeepJava` or `@Inline(enabled = false)` excludes optional instance optimization; explicit `@ConstExpr` validation retains its existing rules.
+
+Exact allocation types are tracked through locals, aliases and branches. The pass expands inherited/default methods with dynamic arguments and replaces primitive fields of proven non-escaping objects with locals, including branch-local mutations. Recursive effect analysis distinguishes pure calculations, self reads, self writes and unknown operations. Runtime expansion retains constructors, initialization and field effects.
+
+```groovy
+macroJava {
+    inline = true
+    inlineMaxInstructions = 128
+    inlineMaxGrowth = 1024
+    inlineMaxDepth = 32
+    inlineMaxSteps = 100000
+    inlineTimeoutMillis = 1000
+    inlineExclude = 'example.Service#hotMethod,example.generated.*'
+}
+```
+
+These options bound callee size, per-caller growth, evaluation depth, total steps and elapsed time. Each optional method is rewritten on a copy and checked with ASM and class serialization before commit. Failed methods preserve other methods' results. Mutable receivers and evaluation caches are isolated per candidate.
+
+`build/reports/macrojava/main-inline.tsv` records caller, source line, instruction, target and reason: `SUCCESS`, `INELIGIBLE`, `EVALUATION_FAILED`, `GENERATION_FAILED`, or `VERIFICATION_FAILED`. `showProgress` prints success/skip/fallback counts; worker reports merge deterministically.
+
+Uncertain dispatch/access, synchronized methods, complex exception handlers, loop allocations, ambiguous object origins and unknown effects remain at runtime. Volatile accesses may move with a body but do not participate in object-eliminating evaluation or scalar replacement. Classes with initialization may be expanded while retaining runtime allocation. Reference graphs currently retain runtime computation instead of introducing a second serializer.
+
+Run `instance/gradlew run --args=inline` for dynamic arguments, aliases, mutable fields, interface defaults, exclusions and escaping identity.

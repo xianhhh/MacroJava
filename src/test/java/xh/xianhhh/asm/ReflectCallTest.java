@@ -12,6 +12,7 @@ import java.util.*;
 public final class ReflectCallTest {
     public static void verify() throws Exception {
         verifyAccessibilityOption();
+        rejectInvalidSetters();
         String property = "xh.xianhhh.constexpr.mode";
         String previous = System.getProperty(property);
         String reflectionProperty = "xh.xianhhh.constexpr.replaceReflection";
@@ -34,6 +35,7 @@ public final class ReflectCallTest {
     }
 
     private static void verifyMode(boolean replaceReflection) throws Exception {
+        ReflectConstructorTest.verify();
         Path dir = Files.createTempDirectory("macro-reflect-call");
         String source = "import xh.xianhhh.macro.*; import java.lang.reflect.*;\n"
                 + "public class ReflectFixture implements java.util.function.IntUnaryOperator {\n"
@@ -58,6 +60,13 @@ public final class ReflectCallTest {
                 + " public static Long markerField() { return ReflectCall.<Long>getStaticFieldValue(ReflectFixture.class,\"number\"); }\n"
                 + " public static Integer markerInstanceField(Object o) { return ReflectCall.<Integer>getFieldValue(ReflectFixture.class,o,\"value\"); }\n"
                 + " public static Integer markerPrivateField() { return ReflectCall.<Integer>getStaticFieldValue(ReflectFixture.class,\"hidden\"); }\n"
+                + " public static void markerSetNumber(Object v) { ReflectCall.setStaticFieldValue(ReflectFixture.class,\"number\",v); }\n"
+                + " public static void markerSetValue(Object o,Object v) { ReflectCall.setFieldValue(ReflectFixture.class,o,\"value\",v); }\n"
+                + " public static void markerSetText(Object v) { ReflectCall.setStaticFieldValue(ReflectFixture.class,\"text\",v); }\n"
+                + " public static void markerSetPrivate(Object v) { ReflectCall.setStaticFieldValue(ReflectFixture.class,\"hidden\",v); }\n"
+                + " private static int order; private static ReflectFixture receiverEffect(ReflectFixture o) { order=order*10+1; return o; }\n"
+                + " private static Object valueEffect() { order=order*10+2; return 31; }\n"
+                + " public static int markerOrder(ReflectFixture o) { order=0; ReflectCall.setFieldValue(ReflectFixture.class,receiverEffect(o),\"value\",valueEffect()); return order; }\n"
                 + " public static Object markerVoid() { return ReflectCall.invokeStaticMethod(ReflectFixture.class,\"nothing\",\"()V\"); }\n"
                 + " public static Object markerThrow() { return ReflectCall.invokeStaticMethod(ReflectFixture.class,\"fail\",\"()I\"); }\n"
                 + " public static Object markerInterface(Object o) { return ReflectCall.invokeMethod(java.util.function.IntUnaryOperator.class,o,\"applyAsInt\",\"(I)I\",3); }\n"
@@ -66,6 +75,8 @@ public final class ReflectCallTest {
                 + " @ConstExpr private static int constTarget(int x) { return x+5; }\n"
                 + " @ConstExpr public static int constant() { return ReflectCall.<Integer>invokeStaticMethod(ReflectFixture.class,\"constTarget\",\"(I)I\",3); }\n"
                 + " public static int folded() { return constant(); }\n"
+                + " @ConstExpr public static int constantWithSet() { ReflectFixture o=new ReflectFixture(); ReflectCall.setFieldValue(ReflectFixture.class,o,\"value\",23); return o.value; }\n"
+                + " public static int foldedSet() { return constantWithSet(); }\n"
                 + " @ConstExpr private static int arrayTarget(int[] a) { return a[0]+a.length; }\n"
                 + " @ConstExpr public static int arrayConstant() { return ReflectCall.<Integer>invokeStaticMethod(ReflectFixture.class,\"arrayTarget\",\"([I)I\",(Object)new int[]{6,7}); }\n"
                 + " public static int arrayFolded() { return arrayConstant(); }\n"
@@ -75,6 +86,13 @@ public final class ReflectCallTest {
         StringBuilder typed = new StringBuilder(source.substring(0, source.lastIndexOf('}')));
         for (int i = 0; i < types.length; i++) {
             typed.append(" public static ").append(types[i]).append(" typed").append(i).append(";\n");
+            typed.append(" public static void markerWrite").append(i)
+                    .append("(Object v) { ReflectCall.setStaticFieldValue(ReflectFixture.class,\"typed")
+                    .append(i).append("\",v); }\n");
+            typed.append(" public ").append(types[i]).append(" instanceTyped").append(i).append(";\n");
+            typed.append(" public static void markerInstanceWrite").append(i)
+                    .append("(Object o,Object v) { ReflectCall.setFieldValue(ReflectFixture.class,o,\"instanceTyped")
+                    .append(i).append("\",v); }\n");
             typed.append(" public static ").append(types[i]).append(" read").append(i)
                     .append("(Field f) throws Exception { return f.get").append(suffixes[i]).append("(null); }\n");
             typed.append(" public static void write").append(i).append("(Field f,").append(types[i])
@@ -97,21 +115,26 @@ public final class ReflectCallTest {
         } finally { ConstExprTransformer.clear(); }
         ClassNode node = new ClassNode();
         new ClassReader(transformed).accept(node, 0);
-        boolean directMethod = false, directField = false, bridge = false;
+        boolean directMethod = false, directField = false, staticWrite = false, instanceWrite = false, bridge = false;
         for (MethodNode method : node.methods) {
             bridge |= method.name.startsWith("$macroJava$reflect$");
             for (AbstractInsnNode insn : method.instructions) {
                 if (insn instanceof MethodInsnNode) {
                     MethodInsnNode call = (MethodInsnNode) insn;
                     if (call.owner.equals("xh/xianhhh/macro/ReflectCall")) throw new AssertionError("marker survived");
+                    if (method.name.equals("foldedSet") && call.name.equals("constantWithSet")) throw new AssertionError("local constexpr setter did not fold");
                     if (method.name.equals("markerStatic") && call.owner.equals("ReflectFixture") && call.name.equals("sum")) directMethod = true;
                     if (replaceReflection && method.name.equals("invoke") && call.owner.equals("java/lang/reflect/Method")) throw new AssertionError("invoke site not rewritten");
+                }
+                if (insn instanceof FieldInsnNode) {
+                    staticWrite |= method.name.equals("markerSetNumber") && insn.getOpcode() == org.objectweb.asm.Opcodes.PUTSTATIC;
+                    instanceWrite |= method.name.equals("markerSetValue") && insn.getOpcode() == org.objectweb.asm.Opcodes.PUTFIELD;
                 }
                 if (method.name.equals("markerField") && insn instanceof FieldInsnNode
                         && ((FieldInsnNode) insn).name.equals("number")) directField = true;
             }
         }
-        if (!directMethod || !directField || bridge != replaceReflection) throw new AssertionError("direct bytecode or reflection option mismatch");
+        if (!directMethod || !directField || !staticWrite || !instanceWrite || bridge != replaceReflection) throw new AssertionError("direct bytecode or reflection option mismatch");
         if (!replaceReflection) for (MethodNode method : node.methods) {
             if (!method.name.equals("literalRead") && !method.name.equals("dynamicRead")) continue;
             for (AbstractInsnNode insn : method.instructions)
@@ -211,12 +234,84 @@ public final class ReflectCallTest {
             equal(null, c.getMethod("markerVoid").invoke(null));
             equal(19L, number.get(null));
             equal(8, c.getMethod("folded").invoke(null));
+            equal(23, c.getMethod("foldedSet").invoke(null));
             equal(8, c.getMethod("arrayFolded").invoke(null));
             equal(24, c.getMethod("markerInterface", Object.class).invoke(null, o));
             equal(13, c.getMethod("markerJdk", int.class).invoke(null, -13));
             equal(Integer.MAX_VALUE, c.getMethod("markerJdkField").invoke(null));
             expect(IllegalArgumentException.class, () -> c.getMethod("markerStatic", Object[].class).invoke(null, (Object) new Object[]{1}));
             expect(IllegalStateException.class, () -> c.getMethod("markerThrow").invoke(null));
+            c.getMethod("markerSetNumber", Object.class).invoke(null, Character.valueOf('A'));
+            equal(65L, number.get(null));
+            c.getMethod("markerSetPrivate", Object.class).invoke(null, 11);
+            equal(11, c.getMethod("markerPrivateField").invoke(null));
+            c.getMethod("markerSetValue", Object.class, Object.class).invoke(null, o, Byte.valueOf((byte) 6));
+            equal(6, value.get(o));
+            c.getMethod("markerSetText", Object.class).invoke(null, "updated");
+            equal("updated", c.getField("text").get(null));
+            c.getMethod("markerSetText", Object.class).invoke(null, (Object) null);
+            equal(null, c.getField("text").get(null));
+            expect(IllegalArgumentException.class, () -> c.getMethod("markerSetText", Object.class).invoke(null, 9));
+            expect(IllegalArgumentException.class, () -> c.getMethod("markerSetNumber", Object.class).invoke(null, 1.5));
+            expect(IllegalArgumentException.class, () -> c.getMethod("markerSetNumber", Object.class).invoke(null, (Object) null));
+            expect(NullPointerException.class, () -> c.getMethod("markerSetValue", Object.class, Object.class).invoke(null, null, 1));
+            expect(ClassCastException.class, () -> c.getMethod("markerSetValue", Object.class, Object.class).invoke(null, "wrong", 1));
+            equal(12, c.getMethod("markerOrder", c).invoke(null, o));
+            equal(31, value.get(o));
+            for (int i = 0; i < values.length; i++) {
+                c.getMethod("markerWrite" + i, Object.class).invoke(null, values[i]);
+                equal(values[i], c.getField("typed" + i).get(null));
+                c.getMethod("markerInstanceWrite" + i, Object.class, Object.class).invoke(null, o, values[i]);
+                equal(values[i], c.getField("instanceTyped" + i).get(o));
+                // Compare every primitive source/target pair with reflection's widening rules.
+                for (Object candidate : values) {
+                    java.lang.reflect.Field staticField = c.getField("typed" + i);
+                    java.lang.reflect.Field instanceField = c.getField("instanceTyped" + i);
+                    try {
+                        staticField.set(null, candidate);
+                        instanceField.set(o, candidate);
+                    } catch (IllegalArgumentException rejected) {
+                        final int index = i;
+                        expect(IllegalArgumentException.class, () -> c.getMethod("markerWrite" + index, Object.class).invoke(null, candidate));
+                        expect(IllegalArgumentException.class, () -> c.getMethod("markerInstanceWrite" + index, Object.class, Object.class).invoke(null, o, candidate));
+                        continue;
+                    }
+                    Object expected = staticField.get(null);
+                    c.getMethod("markerWrite" + i, Object.class).invoke(null, candidate);
+                    c.getMethod("markerInstanceWrite" + i, Object.class, Object.class).invoke(null, o, candidate);
+                    equal(expected, staticField.get(null));
+                    equal(expected, instanceField.get(o));
+                }
+            }
+
+        }
+    }
+
+    private static void rejectInvalidSetters() throws Exception {
+        String[] calls = {
+                "ReflectCall.setStaticFieldValue(InvalidSetter.class,\"fixed\",1);",
+                "ReflectCall.setFieldValue(InvalidSetter.class,o,\"instanceFinal\",1);",
+                "ReflectCall.setStaticFieldValue(InvalidSetter.class,\"instance\",1);",
+                "ReflectCall.setFieldValue(InvalidSetter.class,o,\"mutable\",1);",
+                "ReflectCall.setStaticFieldValue(InvalidSetter.class,name,1);"
+        };
+        String[] messages = {"final field", "final field", "static/instance mismatch", "static/instance mismatch", "direct literals"};
+        Path dir = Files.createTempDirectory("invalid-reflect-setter");
+        for (int i = 0; i < calls.length; i++) {
+            Path source = dir.resolve("InvalidSetter.java");
+            Files.write(source, ("import xh.xianhhh.macro.ReflectCall; public class InvalidSetter {"
+                    + " public static final int fixed=1; public final int instanceFinal=2;"
+                    + " public static int mutable; public int instance;"
+                    + " public static void write(Object o,String name) {" + calls[i] + "} }").getBytes(StandardCharsets.UTF_8));
+            int exit = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-classpath",
+                    System.getProperty("java.class.path"), "-d", dir.toString(), source.toString());
+            if (exit != 0) throw new AssertionError("invalid setter fixture compile");
+            try {
+                ConstExprTransformer.preScan(Collections.singletonList(Files.readAllBytes(dir.resolve("InvalidSetter.class"))));
+                throw new AssertionError("invalid setter accepted: " + calls[i]);
+            } catch (ConstExprException expected) {
+                if (!expected.getMessage().contains(messages[i])) throw expected;
+            } finally { ConstExprTransformer.clear(); }
         }
     }
 
@@ -245,6 +340,7 @@ public final class ReflectCallTest {
                 + " private static int hidden(int x) { return x; } }").getBytes(StandardCharsets.UTF_8));
         Files.write(caller, ("import xh.xianhhh.macro.ReflectCall; public class AccessCaller {"
                 + " public static Object field() { return ReflectCall.getStaticFieldValue(AccessTarget.class,\"secret\"); }"
+                + " public static void write(int x) { ReflectCall.setStaticFieldValue(AccessTarget.class,\"secret\",x); }"
                 + " public static Object method(int x) { return ReflectCall.invokeStaticMethod(AccessTarget.class,\"hidden\",\"(I)I\",x); } }")
                 .getBytes(StandardCharsets.UTF_8));
         int status = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "-classpath",

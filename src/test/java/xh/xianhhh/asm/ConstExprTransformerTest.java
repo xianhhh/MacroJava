@@ -83,9 +83,9 @@ public final class ConstExprTransformerTest {
         assertNamedCalls(node, "freshObject", "apply", 0);
         assertNamedCalls(node, "freshObject", "<init>", 0);
         assertNamedCalls(node, "localObject", "apply", 0);
-        assertNamedCalls(node, "reusedObject", "apply", 1);
+        assertNamedCalls(node, "reusedObject", "apply", 0);
         assertNamedCalls(node, "selfKey", "keyed", 1);
-        assertNamedCalls(node, "impureObject", "value", 1);
+        assertNamedCalls(node, "impureObject", "value", 0);
         assertNamedCalls(node, "identityHash", "hashCode", 1);
         assertOpcode(node, "divideAtRuntime", Opcodes.IDIV);
         Class<?> fixture = new ClassLoader(ConstExprTransformerTest.class.getClassLoader()) {
@@ -153,7 +153,9 @@ public final class ConstExprTransformerTest {
         verifyMethodPruning();
         verifyInstancePruning();
         verifyPlacementMarkers();
+        InlineSafetyTest.verify();
         ClassConstExprReflectionTest.verify();
+        CompileAssertTest.verify();
         verifyAnalyzedBranches();
         verifyDependencyJarMethods();
         verifyInferredArrayShape();

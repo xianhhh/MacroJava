@@ -30,6 +30,9 @@ final class ConstExprMethodEvaluator {
     private static final String MAX_CALL_DEPTH_PROPERTY = "xh.xianhhh.constexpr.maxCallDepth";
     private final int maxCallDepth;
     private ConstExprClassPath classPath;
+    private Runnable instructionBudget;
+    private java.util.function.LongConsumer allocationBudget;
+    private int sessionDepthLimit = Integer.MAX_VALUE;
 
     ConstExprMethodEvaluator(Map<String, ConstExprValue> fields) {
         this.fields = fields;
@@ -51,6 +54,39 @@ final class ConstExprMethodEvaluator {
     void register(String key, MethodNode method) { methods.put(key, method); }
     void registerFixed(String key, ConstExprValue value) { fixed.put(key, value); }
     void registerExpression(String key, MethodNode method, String source) { expressions.put(key, new ExpressionMethod(method, source)); }
+    /** Reuse resolved metadata without sharing evaluation caches with build assertions. */
+    ConstExprMethodEvaluator newEvaluationSession() {
+        ConstExprMethodEvaluator session = new ConstExprMethodEvaluator(new HashMap<>(fields));
+        session.classPath = classPath;
+        session.methods.putAll(methods);
+        session.executableMethods.putAll(executableMethods);
+        session.knownClasses.putAll(knownClasses);
+        session.fixed.putAll(fixed);
+        session.expressions.putAll(expressions);
+        return session;
+    }
+    ConstExprMethodEvaluator newInlineSession() {
+        ConstExprMethodEvaluator session = newEvaluationSession();
+        long steps = Long.getLong("xh.xianhhh.constexpr.inlineMaxSteps", 100_000L);
+        long milliseconds = Long.getLong("xh.xianhhh.constexpr.inlineTimeoutMillis", 1000L);
+        if (steps < 1 || milliseconds < 1) throw new IllegalArgumentException("inline budgets must be positive");
+        long elements = Long.getLong("xh.xianhhh.constexpr.inlineMaxAllocatedElements", 65_536L);
+        if (elements < 1) throw new IllegalArgumentException("inline allocation budget must be positive");
+        final long[] remainingElements = { elements };
+        session.allocationBudget = count -> {
+            if (count > remainingElements[0]) throw new ConstExprException("inline allocation budget exceeded");
+            remainingElements[0] -= count;
+        };
+        long deadline = System.nanoTime() + Math.min(milliseconds, 86_400_000L) * 1_000_000L;
+        final long[] remaining = { steps };
+        session.sessionDepthLimit = Integer.getInteger("xh.xianhhh.constexpr.inlineMaxDepth", 32);
+        session.instructionBudget = () -> {
+            if (--remaining[0] < 0) throw new ConstExprException("inline evaluation step budget exceeded");
+            if ((remaining[0] & 1023L) == 0 && System.nanoTime() - deadline >= 0)
+                throw new ConstExprException("inline evaluation time budget exceeded");
+        };
+        return session;
+    }
     boolean contains(String key) {
         if (methods.containsKey(key) || fixed.containsKey(key) || expressions.containsKey(key)) return true;
         if (unannotatedCalls.contains(key)) return false;
@@ -174,6 +210,7 @@ final class ConstExprMethodEvaluator {
             if (!arguments.isEmpty()) throw new ConstExprException("@ConstExpr methods with value cannot have parameters: " + call.name);
             return fixedValue;
         }
+        if (expressions.containsKey(key)) return evaluate(call, arguments);
         if ("java/lang/Object".equals(call.owner) && "<init>".equals(call.name)) return null;
         if ("java/lang/Object".equals(call.owner) && "getClass".equals(call.name)
                 && "()Ljava/lang/Class;".equals(call.desc) && receiver != null && receiver.value != null) {
@@ -209,12 +246,12 @@ final class ConstExprMethodEvaluator {
         }
         Integer depth = CALL_DEPTH.get();
         int nextDepth = depth == null ? 1 : depth + 1;
-        if (nextDepth > maxCallDepth) throw new ConstExprException("@ConstExpr method call depth exceeds the limit (" + maxCallDepth + "): " + call.name);
+        if (nextDepth > Math.min(maxCallDepth, sessionDepthLimit)) throw new ConstExprException("@ConstExpr method call depth exceeds the limit (" + Math.min(maxCallDepth, sessionDepthLimit) + "): " + call.name);
         CALL_DEPTH.set(nextDepth);
         String previousOwner = currentOwner;
         currentOwner = call.owner;
         try {
-            ConstExprValue result = new ConstExprInterpreter(fields, ConstExprMethodEvaluator.this::invoke)
+            ConstExprValue result = new ConstExprInterpreter(fields, ConstExprMethodEvaluator.this::invoke, instructionBudget, allocationBudget)
                     .execute(call.owner, method, receiver, arguments);
             if ("<init>".equals(call.name) && receiver != null
                     && receiver.value instanceof ConstExprHeapObject) {

@@ -42,14 +42,20 @@ final class ReflectCallIntrinsic implements Opcodes {
 
     private static void rewrite(ClassNode owner, MethodNode method, MethodInsnNode call,
                                 Function<String, ClassNode> resolve) {
-        boolean invoke = call.name.equals("invokeStaticMethod") || call.name.equals("invokeMethod");
-        boolean isStatic = call.name.equals("invokeStaticMethod") || call.name.equals("getStaticFieldValue");
-        String expected = invoke ? (isStatic
+        boolean construct = call.name.equals("newInstance");
+        boolean invoke = construct || call.name.equals("invokeStaticMethod") || call.name.equals("invokeMethod");
+        boolean write = call.name.equals("setStaticFieldValue") || call.name.equals("setFieldValue");
+        boolean isStatic = construct || call.name.equals("invokeStaticMethod") || call.name.equals("getStaticFieldValue")
+                || call.name.equals("setStaticFieldValue");
+        String expected = construct ? "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;"
+                : invoke ? (isStatic
                 ? "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;"
                 : "(Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;")
+                : write ? (isStatic ? "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Object;)V"
+                : "(Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;)V")
                 : (isStatic ? "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Object;"
                 : "(Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;");
-        if (!invoke && !call.name.equals("getStaticFieldValue") && !call.name.equals("getFieldValue")
+        if (!invoke && !write && !call.name.equals("getStaticFieldValue") && !call.name.equals("getFieldValue")
                 || call.getOpcode() != INVOKESTATIC || !expected.equals(call.desc))
             throw error(owner, method, "unsupported marker signature: " + call.name + call.desc);
         Frame<SourceValue>[] frames;
@@ -62,23 +68,31 @@ final class ReflectCallIntrinsic implements Opcodes {
         if (frame == null) return; // Unreachable bytecode cannot execute a marker.
         int base = frame.getStackSize() - Type.getArgumentTypes(call.desc).length;
         LdcInsnNode classNode = literal(frame.getStack(base));
-        LdcInsnNode nameNode = literal(frame.getStack(base + (isStatic ? 1 : 2)));
-        LdcInsnNode descriptorNode = invoke ? literal(frame.getStack(base + (isStatic ? 2 : 3))) : null;
+        LdcInsnNode nameNode = construct ? null : literal(frame.getStack(base + (isStatic ? 1 : 2)));
+        LdcInsnNode descriptorNode = invoke ? literal(frame.getStack(base + (construct ? 1 : isStatic ? 2 : 3))) : null;
         if (classNode == null || !(classNode.cst instanceof Type)
                 || ((Type) classNode.cst).getSort() != Type.OBJECT
-                || nameNode == null || !(nameNode.cst instanceof String)
+                || !construct && (nameNode == null || !(nameNode.cst instanceof String))
                 || invoke && (descriptorNode == null || !(descriptorNode.cst instanceof String)))
             throw error(owner, method, "class, name and method descriptor must be direct literals");
         String targetName = ((Type) classNode.cst).getInternalName();
-        String name = (String) nameNode.cst;
+        String name = construct ? "<init>" : (String) nameNode.cst;
         String descriptor = invoke ? (String) descriptorNode.cst : null;
         ClassNode target = targetName.equals(owner.name) ? owner : resolve.apply(targetName);
         if (target == null) throw error(owner, method, "unresolved class: " + targetName);
+        if (construct) {
+            if (!descriptor.startsWith("(") || !descriptor.endsWith(")V"))
+                throw error(owner, method, "constructor descriptor must return void: " + descriptor);
+            if ((target.access & (ACC_ABSTRACT | ACC_INTERFACE | ACC_ENUM)) != 0)
+                throw error(owner, method, "cannot construct abstract, interface or enum class: " + targetName);
+        }
         Member member = find(target, name, descriptor, invoke, resolve, new HashSet<>());
-        if (member == null || name.startsWith("<"))
+        if (member == null || !construct && name.startsWith("<"))
             throw error(owner, method, "unresolved member: " + targetName + "." + name + (invoke ? descriptor : ""));
-        if (((member.access & ACC_STATIC) == 0) == isStatic)
+        if (!construct && ((member.access & ACC_STATIC) == 0) == isStatic)
             throw error(owner, method, "static/instance mismatch: " + name);
+        if (write && (member.access & ACC_FINAL) != 0)
+            throw error(owner, method, "cannot write final field: " + member.owner.name + "." + name);
         // Cross-package protected receiver constraints require additional type proof.
         if (checkAccessible() && !accessible(owner, member.owner, member.access))
             throw error(owner, method, "member is not accessible from caller: " + member.owner.name + "." + name);
@@ -87,7 +101,7 @@ final class ReflectCallIntrinsic implements Opcodes {
         InsnList code = new InsnList();
         int argsSlot = method.maxLocals;
         int receiverSlot = argsSlot + 1;
-        if (invoke) code.add(new VarInsnNode(ASTORE, argsSlot));
+        if (invoke || write) code.add(new VarInsnNode(ASTORE, argsSlot));
         if (!isStatic) code.add(new VarInsnNode(ASTORE, receiverSlot));
         if (invoke) {
             Type[] args = Type.getArgumentTypes(member.desc);
@@ -107,15 +121,20 @@ final class ReflectCallIntrinsic implements Opcodes {
                 code.add(new VarInsnNode(ASTORE, receiverSlot + 1 + i));
                 ReflectCallTransformer.checkValue(code, args[i], receiverSlot + 1 + i, invalid);
             }
-            loadReceiver(code, targetName, receiverSlot, isStatic);
+            if (construct) {
+                code.add(new TypeInsnNode(NEW, targetName));
+                code.add(new InsnNode(DUP));
+            } else loadReceiver(code, targetName, receiverSlot, isStatic);
             for (int i = 0; i < args.length; i++)
                 ReflectCallTransformer.loadValue(code, args[i], receiverSlot + 1 + i);
             boolean itf = (member.owner.access & ACC_INTERFACE) != 0;
-            code.add(new MethodInsnNode(isStatic ? INVOKESTATIC : itf ? INVOKEINTERFACE : INVOKEVIRTUAL,
+            code.add(new MethodInsnNode(construct ? INVOKESPECIAL : isStatic ? INVOKESTATIC : itf ? INVOKEINTERFACE : INVOKEVIRTUAL,
                     member.owner.name, name, member.desc, itf));
             Type returns = Type.getReturnType(member.desc);
-            if (returns.getSort() == Type.VOID) code.add(new InsnNode(ACONST_NULL));
-            else ReflectCallTransformer.box(code, returns);
+            if (!construct) {
+                if (returns.getSort() == Type.VOID) code.add(new InsnNode(ACONST_NULL));
+                else ReflectCallTransformer.box(code, returns);
+            }
             LabelNode done = new LabelNode();
             code.add(new JumpInsnNode(GOTO, done));
             code.add(invalid);
@@ -126,6 +145,23 @@ final class ReflectCallIntrinsic implements Opcodes {
             code.add(new InsnNode(ATHROW));
             code.add(done);
             method.maxLocals = receiverSlot + 1 + args.length;
+        } else if (write) {
+            Type fieldType = Type.getType(member.desc);
+            LabelNode invalid = new LabelNode();
+            LabelNode done = new LabelNode();
+            ReflectCallTransformer.checkValue(code, fieldType, argsSlot, invalid);
+            loadReceiver(code, targetName, receiverSlot, isStatic);
+            ReflectCallTransformer.loadValue(code, fieldType, argsSlot);
+            code.add(new FieldInsnNode(isStatic ? PUTSTATIC : PUTFIELD, member.owner.name, name, member.desc));
+            code.add(new JumpInsnNode(GOTO, done));
+            code.add(invalid);
+            code.add(new TypeInsnNode(NEW, "java/lang/IllegalArgumentException"));
+            code.add(new InsnNode(DUP));
+            code.add(new LdcInsnNode("ReflectCall field value type mismatch: " + name));
+            code.add(new MethodInsnNode(INVOKESPECIAL, "java/lang/IllegalArgumentException", "<init>", "(Ljava/lang/String;)V", false));
+            code.add(new InsnNode(ATHROW));
+            code.add(done);
+            method.maxLocals = receiverSlot + 1;
         } else {
             loadReceiver(code, targetName, receiverSlot, isStatic);
             code.add(new FieldInsnNode(isStatic ? GETSTATIC : GETFIELD, member.owner.name, name, member.desc));
@@ -133,7 +169,7 @@ final class ReflectCallIntrinsic implements Opcodes {
             method.maxLocals = receiverSlot + 1;
         }
         method.instructions.remove(classNode);
-        method.instructions.remove(nameNode);
+        if (nameNode != null) method.instructions.remove(nameNode);
         if (descriptorNode != null) method.instructions.remove(descriptorNode);
         method.instructions.insertBefore(call, code);
         method.instructions.remove(call);
@@ -182,6 +218,8 @@ final class ReflectCallIntrinsic implements Opcodes {
             for (FieldNode candidate : owner.fields)
                 if (candidate.name.equals(name)) return new Member(owner, candidate.access, candidate.desc);
         }
+        // Constructors belong to their declaring class and are never inherited.
+        if (method && name.equals("<init>")) return null;
         ArrayList<String> parents = new ArrayList<>();
         if (!method) parents.addAll(owner.interfaces);
         if (owner.superName != null) parents.add(owner.superName);

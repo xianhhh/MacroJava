@@ -195,6 +195,7 @@ public final class ConstExprTransformer {
                 }
             }
         }
+        CompileAssertSupport.verify(nodes, FIELDS, METHODS);
         // SMART discovers methods opportunistically. Validating every ordinary
         // method up front would reject code that is never used at compile time.
         if (checkLegit && MODE == ConstExprMode.TAG) METHODS.validateAnnotatedMethods(ANNOTATED_METHODS);
@@ -221,7 +222,12 @@ public final class ConstExprTransformer {
         ReferenceParameterTransformer.rewrite(node, PROJECT_CLASSES);
         ReflectCallIntrinsic.rewrite(node, ConstExprTransformer::resolveHierarchyClass);
         for (MethodNode method : new ArrayList<>(node.methods))
-            transformMethod(node, node.sourceFile, method, directJumps.contains(method));
+            transformBaseMethod(node, method, directJumps.contains(method));
+        boolean templateSharing = shareTemplateArrays;
+        try {
+            shareTemplateArrays = false;
+            optimizeInstanceMethods(node);
+        } finally { shareTemplateArrays = templateSharing; }
         initializeShapedArrays(node);
         if (preserveReflectiveMembers) initializeReflectiveFields(node);
         node.fields.removeIf(field -> !preserveReflectiveMembers
@@ -725,6 +731,43 @@ public final class ConstExprTransformer {
         }
     }
 
+    private void transformBaseMethod(ClassNode owner, MethodNode method, boolean directJump) {
+        // Explicit contracts still report their errors; silently retaining a reference to a
+        // removed annotated field/method would not be a valid fallback.
+        boolean required = ANNOTATED_METHODS.contains(key(owner.name, method.name, method.desc));
+        for (AbstractInsnNode instruction : method.instructions) {
+            if (instruction instanceof FieldInsnNode) {
+                FieldInsnNode field = (FieldInsnNode) instruction;
+                required |= ANNOTATED_FIELDS.contains(key(field.owner, field.name, field.desc));
+            } else if (instruction instanceof MethodInsnNode) {
+                MethodInsnNode call = (MethodInsnNode) instruction;
+                required |= ANNOTATED_METHODS.contains(key(call.owner, call.name, call.desc));
+            }
+        }
+        if (required || (method.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) {
+            transformMethod(owner, owner.sourceFile, method, directJump);
+            return;
+        }
+        int index = owner.methods.indexOf(method);
+        Runnable restore = snapshotInlineArtifacts(owner);
+        Set<String> evaluated = new HashSet<>(EVALUATED_METHODS), callers = new HashSet<>(FOLDED_CALLERS);
+        ConstExprMethodEvaluator originalEvaluator = METHODS;
+        InlineMethodTransaction.Result result;
+        try {
+            METHODS = originalEvaluator.newEvaluationSession();
+            result = InlineMethodTransaction.apply(owner.name, method,
+                    candidate -> transformMethod(owner, owner.sourceFile, candidate, directJump));
+        } finally { METHODS = originalEvaluator; }
+        if (result.failure == null) owner.methods.set(index, result.method);
+        else {
+            restore.run();
+            EVALUATED_METHODS.clear(); EVALUATED_METHODS.addAll(evaluated);
+            FOLDED_CALLERS.clear(); FOLDED_CALLERS.addAll(callers);
+            InlineDiagnostics.record(owner.name, method.name + method.desc, -1, -1, "",
+                    result.failure, result.reason);
+        }
+    }
+
     private void transformMethod(ClassNode node, String sourceFile, MethodNode method, boolean directJump) {
         reusableLocalArrays.clear();
         String owner = node.name;
@@ -761,7 +804,7 @@ public final class ConstExprTransformer {
                 AbstractInsnNode after = optimizeBody && replaceReflection
                         ? foldDirectReflectiveFieldRead(node, method, (MethodInsnNode) insn) : null;
                 if (after == null && optimizeBody) after = foldKnownStringBytes(node, method, (MethodInsnNode) insn);
-                if (after == null && isSmartMode()) after = foldFreshInstanceCall(node, method, (MethodInsnNode) insn);
+
                 if (after != null) {
                     next = after;
                     if (progressDetails != null)
@@ -3391,17 +3434,122 @@ public final class ConstExprTransformer {
         return after;
     }
 
-    private static AbstractInsnNode foldFreshInstanceCall(ClassNode owner, MethodNode caller, MethodInsnNode call) {
-        if (call.owner.startsWith("java/")) return null;
+    private static final class InlineRejected extends RuntimeException {
+        InlineRejected(String reason) { super(reason); }
+    }
+    private static final class InlineEvaluationFailed extends RuntimeException {
+        InlineEvaluationFailed(RuntimeException cause) { super(cause); }
+    }
+
+    private Runnable snapshotInlineArtifacts(ClassNode owner) {
+        int methodCount = owner.methods.size(), fieldCount = owner.fields.size();
+        Map<ArrayPayload, String> arrays = new HashMap<>(generatedArrays);
+        Map<List<Object>, LocalArraySource> locals = new HashMap<>(reusableLocalArrays);
+        Map<String, String> clones = new HashMap<>(arrayCloneMethods), fills = new HashMap<>(base64FillMethods);
+        IdentityHashMap<Object, String> objects = new IdentityHashMap<>(generatedObjects);
+        int index = generatedArrayIndex;
+        String floatFill = floatFillMethod, intFill = intFillMethod, base64Fill = base64FloatFillMethod;
+        return () -> {
+            owner.methods.subList(methodCount, owner.methods.size()).clear();
+            owner.fields.subList(fieldCount, owner.fields.size()).clear();
+            generatedArrays.clear(); generatedArrays.putAll(arrays);
+            reusableLocalArrays.clear(); reusableLocalArrays.putAll(locals);
+            arrayCloneMethods.clear(); arrayCloneMethods.putAll(clones);
+            base64FillMethods.clear(); base64FillMethods.putAll(fills);
+            generatedObjects.clear(); generatedObjects.putAll(objects);
+            generatedArrayIndex = index;
+            floatFillMethod = floatFill; intFillMethod = intFill; base64FloatFillMethod = base64Fill;
+        };
+    }
+
+    private void optimizeInstanceMethods(ClassNode owner) {
+        int declaredMethods = owner.methods.size();
+        for (int index = 0; index < declaredMethods; index++) {
+            MethodNode original = owner.methods.get(index);
+            if ((original.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) continue;
+            if ((!isSmartMode() && !InlinePolicy.requested(owner, original))
+                    || !InlinePolicy.enabled(owner, original)) continue;
+            Runnable restoreArtifacts = snapshotInlineArtifacts(owner);
+            reusableLocalArrays.clear();
+            int methodIndex = index;
+            int methodCount = owner.methods.size();
+            Set<String> callers = new HashSet<>(FOLDED_CALLERS);
+            Set<String> methods = new HashSet<>(FOLDED_INSTANCE_METHODS);
+            List<String[]> successes = new ArrayList<>();
+            InlineMethodTransaction.Result transaction = InlineMethodTransaction.apply(owner.name, original, candidate -> {
+                int initialSize = candidate.instructions.size();
+                KnownReceiverInliner inliner = new KnownReceiverInliner(ConstExprTransformer::resolveHierarchyClass);
+                AbstractInsnNode[] instructions = candidate.instructions.toArray();
+                for (int offset = 0; offset < instructions.length; offset++) {
+                    AbstractInsnNode instruction = instructions[offset];
+                    if (!(instruction instanceof MethodInsnNode) || (instruction.getOpcode() != Opcodes.INVOKEVIRTUAL
+                            && instruction.getOpcode() != Opcodes.INVOKEINTERFACE))
+                        continue;
+                    MethodInsnNode call = (MethodInsnNode) instruction;
+                    if (call.owner.startsWith("java/")) continue;
+                    int line = sourceLine(call);
+                    String target = call.owner + "." + call.name + call.desc;
+                    try {
+                        foldFreshInstanceCall(owner, candidate, call);
+                        successes.add(new String[] { Integer.toString(line), Integer.toString(offset), target,
+                                "isolated constant instance evaluation" });
+                    } catch (InlineRejected rejected) {
+                        String reason = inliner.expand(owner, candidate, call,
+                                InlinePolicy.maxGrowth() - (candidate.instructions.size() - initialSize));
+                        if (reason == null) {
+                            successes.add(new String[] { Integer.toString(line), Integer.toString(offset), target,
+                                    "exact receiver method expansion; runtime allocation and effects retained" });
+                        } else InlineDiagnostics.record(owner.name, original.name + original.desc, line, offset,
+                                target, InlineDiagnostics.Outcome.INELIGIBLE, rejected.getMessage() + "; " + reason);
+                    } catch (InlineEvaluationFailed failure) {
+                        InlineDiagnostics.record(owner.name, original.name + original.desc, line, offset,
+                                target, InlineDiagnostics.Outcome.EVALUATION_FAILED, failure.getCause().toString());
+                    }
+                }
+                int scalars = new ScalarReplacement(ConstExprTransformer::resolveHierarchyClass, METHODS)
+                        .apply(owner.name, candidate);
+                if (candidate.instructions.size() - initialSize > InlinePolicy.maxGrowth())
+                    throw new IllegalStateException("inline instruction growth budget exceeded");
+                if (scalars > 0) successes.add(new String[] { "-1", "-1", owner.name,
+                        "scalar-replaced " + scalars + " non-escaping allocation(s)" });
+            }, candidate -> {
+                ClassNode validation = new ClassNode();
+                owner.accept(validation);
+                validation.methods.set(methodIndex, candidate);
+                ClassWriter writer = hierarchyWriter();
+                validation.accept(writer);
+                ClassNode computed = new ClassNode();
+                new ClassReader(writer.toByteArray()).accept(computed, ClassReader.SKIP_FRAMES);
+                for (int helper = methodCount; helper < computed.methods.size(); helper++)
+                    try { new Analyzer<>(new BasicVerifier()).analyze(owner.name, computed.methods.get(helper)); }
+                    catch (AnalyzerException failure) { throw new IllegalStateException("invalid materialization helper", failure); }
+            });
+            if (transaction.failure != null) {
+                restoreArtifacts.run();
+                FOLDED_CALLERS.clear(); FOLDED_CALLERS.addAll(callers);
+                FOLDED_INSTANCE_METHODS.clear(); FOLDED_INSTANCE_METHODS.addAll(methods);
+                InlineDiagnostics.record(owner.name, original.name + original.desc, -1, -1, "",
+                        transaction.failure, transaction.reason);
+            } else {
+                owner.methods.set(index, transaction.method);
+                for (String[] success : successes)
+                    InlineDiagnostics.record(owner.name, original.name + original.desc,
+                            Integer.parseInt(success[0]), Integer.parseInt(success[1]), success[2],
+                            InlineDiagnostics.Outcome.SUCCESS, success[3]);
+            }
+        }
+    }
+
+    private AbstractInsnNode foldFreshInstanceCall(ClassNode owner, MethodNode caller, MethodInsnNode call) {
+        if (call.owner.startsWith("java/")) throw new InlineRejected("JDK receiver is outside instance analysis");
         Type resultType = Type.getReturnType(call.desc);
-        if (resultType.getSort() == Type.VOID || resultType.getSort() == Type.ARRAY
-                || resultType.getSort() == Type.OBJECT) return null;
+        if (resultType.getSort() == Type.VOID) throw new InlineRejected("void result requires runtime body expansion");
         AbstractInsnNode cursor = previousExecutable(call.getPrevious());
         List<ConstExprValue> arguments = new ArrayList<>();
         for (Type type : Type.getArgumentTypes(call.desc)) arguments.add(null);
         for (int index = arguments.size() - 1; index >= 0; index--) {
             ConstExprValue value = directScalar(cursor, Type.getArgumentTypes(call.desc)[index]);
-            if (value == null) return null;
+            if (value == null) throw new InlineRejected("argument is not a scalar constant");
             arguments.set(index, value);
             cursor = previousExecutable(cursor.getPrevious());
         }
@@ -3411,66 +3559,74 @@ public final class ConstExprTransformer {
             receiverLoad = (VarInsnNode) cursor;
             AbstractInsnNode store = previousExecutable(cursor.getPrevious());
             if (!(store instanceof VarInsnNode) || store.getOpcode() != Opcodes.ASTORE
-                    || ((VarInsnNode) store).var != receiverLoad.var) return null;
+                    || ((VarInsnNode) store).var != receiverLoad.var) throw new InlineRejected("receiver is not a single-use local");
             receiverStore = (VarInsnNode) store;
             for (AbstractInsnNode instruction : caller.instructions) {
                 if (instruction instanceof IincInsnNode && ((IincInsnNode) instruction).var == receiverLoad.var)
-                    return null;
+                    throw new InlineRejected("receiver local is modified");
                 if (instruction instanceof VarInsnNode && ((VarInsnNode) instruction).var == receiverLoad.var
-                        && instruction != receiverLoad && instruction != receiverStore) return null;
+                        && instruction != receiverLoad && instruction != receiverStore) throw new InlineRejected("receiver local has other uses");
             }
             cursor = previousExecutable(store.getPrevious());
         }
-        if (!(cursor instanceof MethodInsnNode) || cursor.getOpcode() != Opcodes.INVOKESPECIAL) return null;
+        if (!(cursor instanceof MethodInsnNode) || cursor.getOpcode() != Opcodes.INVOKESPECIAL) throw new InlineRejected("receiver allocation/constructor is not adjacent");
         MethodInsnNode constructorCall = (MethodInsnNode) cursor;
-        if (!"<init>".equals(constructorCall.name) || !call.owner.equals(constructorCall.owner)) return null;
+        if (!"<init>".equals(constructorCall.name) || !call.owner.equals(constructorCall.owner)) throw new InlineRejected("constructor does not match receiver type");
         List<ConstExprValue> constructorArguments = new ArrayList<>();
         Type[] constructorTypes = Type.getArgumentTypes(constructorCall.desc);
         for (int index = 0; index < constructorTypes.length; index++) constructorArguments.add(null);
         cursor = previousExecutable(cursor.getPrevious());
         for (int index = constructorTypes.length - 1; index >= 0; index--) {
             ConstExprValue value = directScalar(cursor, constructorTypes[index]);
-            if (value == null) return null;
+            if (value == null) throw new InlineRejected("constructor argument is not a scalar constant");
             constructorArguments.set(index, value);
             cursor = previousExecutable(cursor.getPrevious());
         }
-        if (cursor == null || cursor.getOpcode() != Opcodes.DUP) return null;
+        if (cursor == null || cursor.getOpcode() != Opcodes.DUP) throw new InlineRejected("allocation is not duplicated");
         AbstractInsnNode allocation = previousExecutable(cursor.getPrevious());
         if (!(allocation instanceof TypeInsnNode) || allocation.getOpcode() != Opcodes.NEW
-                || !call.owner.equals(((TypeInsnNode) allocation).desc)) return null;
+                || !call.owner.equals(((TypeInsnNode) allocation).desc)) throw new InlineRejected("receiver allocation cannot be proven");
         for (AbstractInsnNode instruction = allocation.getNext(); instruction != call; instruction = instruction.getNext()) {
             if (instruction instanceof JumpInsnNode || instruction instanceof TableSwitchInsnNode
-                    || instruction instanceof LookupSwitchInsnNode) return null;
-            if (instruction instanceof LabelNode && isControlFlowTarget(caller, (LabelNode) instruction)) return null;
+                    || instruction instanceof LookupSwitchInsnNode) throw new InlineRejected("control flow crosses allocation and call");
+            if (instruction instanceof LabelNode && isControlFlowTarget(caller, (LabelNode) instruction)) throw new InlineRejected("control flow targets allocation region");
         }
         ClassNode target = call.owner.equals(owner.name) ? owner : PROJECT_CLASSES.get(call.owner);
         if (target == null) target = CLASS_PATH.resolve(call.owner);
-        if (target == null || !"java/lang/Object".equals(target.superName)
-                || (target.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_INTERFACE)) != 0
-                || !target.interfaces.isEmpty()
-                || target.methods.stream().anyMatch(method -> "<clinit>".equals(method.name)
-                    || ("finalize".equals(method.name) && "()V".equals(method.desc)))) return null;
-        MethodNode body = findMethod(target, call.name, call.desc);
+        if (!InstanceClassSafety.removable(target, ConstExprTransformer::resolveHierarchyClass))
+            throw new InlineRejected("class initialization or finalization is not proven side-effect-free");
+        MethodNode body = InstanceClassSafety.method(target, call.name, call.desc, ConstExprTransformer::resolveHierarchyClass);
         MethodNode constructor = findMethod(target, "<init>", constructorCall.desc);
-        if (!pureInstanceBody(body, target.name, false)
-                || !pureInstanceBody(constructor, target.name, true)) return null;
+        if (!InlinePolicy.enabled(target, body == null ? caller : body)
+                || !InlinePolicy.enabled(target, constructor == null ? caller : constructor))
+            throw new InlineRejected("target excluded by inline policy");
+        if (!pureInstanceBody(body, target, false)
+                || !pureInstanceBody(constructor, target, true)) throw new InlineRejected("method or constructor has unsupported effects");
 
         ConstExprValue receiver = new ConstExprValue("L" + call.owner + ";", new ConstExprHeapObject(call.owner));
         ConstExprValue result;
         try {
-            METHODS.invoke(constructorCall, receiver, constructorArguments);
-            result = METHODS.invoke(call, receiver, arguments);
+            ConstExprMethodEvaluator session = METHODS.newInlineSession();
+            session.invoke(constructorCall, receiver, constructorArguments);
+            result = session.invoke(call, receiver, arguments);
         } catch (RuntimeException error) {
-            return null;
+            throw new InlineEvaluationFailed(error);
         }
-        if (result == null || result.value == null) return null;
+        if (result == null) throw new InlineRejected("result could not be represented");
+        if (result instanceof ConstExprArrayValue) {
+            if (!canMaterializeGraph(result, new IdentityHashMap<>())
+                    || !withinReferenceArrayBudget((ConstExprArrayValue) result))
+                throw new InlineRejected("array result exceeds materialization or alias safety limits");
+        } else if (requiresObjectFactory(result) && !canMaterialize(result))
+            throw new InlineRejected("object result cannot be materialized with identity preserved");
         AbstractInsnNode after = call.getNext();
         for (AbstractInsnNode instruction = allocation; instruction != call; ) {
             AbstractInsnNode following = instruction.getNext();
             if (instruction.getOpcode() >= 0) caller.instructions.remove(instruction);
             instruction = following;
         }
-        replace(caller.instructions, call, result);
+        if (result instanceof ConstExprArrayValue) materializeArray(owner, caller, call, (ConstExprArrayValue) result);
+        else materializeValue(owner, caller.instructions, call, result);
         FOLDED_CALLERS.add(key(owner.name, caller.name, caller.desc));
         FOLDED_INSTANCE_METHODS.add(key(call.owner, call.name, call.desc));
         FOLDED_INSTANCE_METHODS.add(key(constructorCall.owner, constructorCall.name, constructorCall.desc));
@@ -3502,28 +3658,11 @@ public final class ConstExprTransformer {
         return null;
     }
 
-    private static boolean pureInstanceBody(MethodNode method, String owner, boolean constructor) {
-        if (method == null || (method.access & (Opcodes.ACC_NATIVE | Opcodes.ACC_ABSTRACT | Opcodes.ACC_SYNCHRONIZED)) != 0)
-            return false;
-        if (method.tryCatchBlocks != null && !method.tryCatchBlocks.isEmpty()) return false;
-        for (AbstractInsnNode instruction : method.instructions) {
-            int opcode = instruction.getOpcode();
-            if (instruction instanceof MethodInsnNode) {
-                MethodInsnNode invoked = (MethodInsnNode) instruction;
-                if (!constructor || opcode != Opcodes.INVOKESPECIAL || !"java/lang/Object".equals(invoked.owner)
-                        || !"<init>".equals(invoked.name) || !"()V".equals(invoked.desc)) return false;
-            } else if (instruction instanceof FieldInsnNode) {
-                FieldInsnNode field = (FieldInsnNode) instruction;
-                if (!owner.equals(field.owner) || (opcode != Opcodes.GETFIELD
-                        && !(constructor && opcode == Opcodes.PUTFIELD))) return false;
-            } else if (instruction instanceof InvokeDynamicInsnNode || instruction instanceof TypeInsnNode
-                    || opcode == Opcodes.PUTSTATIC || opcode == Opcodes.GETSTATIC
-                    || opcode == Opcodes.ATHROW || opcode == Opcodes.MONITORENTER || opcode == Opcodes.MONITOREXIT
-                    || opcode == Opcodes.NEWARRAY || opcode == Opcodes.MULTIANEWARRAY
-                    || (opcode >= Opcodes.IALOAD && opcode <= Opcodes.SALOAD)
-                    || (opcode >= Opcodes.IASTORE && opcode <= Opcodes.SASTORE)) return false;
-        }
-        return true;
+    private static boolean pureInstanceBody(MethodNode method, ClassNode owner, boolean constructor) {
+        InstanceEffectAnalyzer.Effect effect = new InstanceEffectAnalyzer(ConstExprTransformer::resolveHierarchyClass)
+                .analyze(owner, method);
+        return effect == InstanceEffectAnalyzer.Effect.PURE || effect == InstanceEffectAnalyzer.Effect.READ_SELF
+                || constructor && effect == InstanceEffectAnalyzer.Effect.WRITE_SELF;
     }
 
     private static ConstExprValue directScalar(AbstractInsnNode instruction, Type type) {
@@ -3723,11 +3862,12 @@ public final class ConstExprTransformer {
     }
 
     private static void remove(List<AnnotationNode> visible, List<AnnotationNode> invisible) {
-        if (visible != null) visible.removeIf(annotation -> DESC.equals(annotation.desc));
-        if (invisible != null) invisible.removeIf(annotation -> DESC.equals(annotation.desc));
+        if (visible != null) visible.removeIf(annotation -> DESC.equals(annotation.desc) || CompileAssertSupport.DESC.equals(annotation.desc));
+        if (invisible != null) invisible.removeIf(annotation -> DESC.equals(annotation.desc) || CompileAssertSupport.DESC.equals(annotation.desc));
     }
 
     public static void clear() {
+        InlineDiagnostics.clear();
         FIELDS.clear();
         PROJECT_CLASSES.clear();
         ANNOTATED_FIELDS.clear();

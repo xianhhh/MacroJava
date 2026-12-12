@@ -119,6 +119,16 @@ public final class MacroJavaPlugin implements Plugin<Project> {
             task.doFirst(ignored -> task.systemProperty("xh.xianhhh.constexpr.mode", extension.getMode().name()));
             task.doFirst(ignored -> task.systemProperty("xh.xianhhh.constexpr.maxCallDepth",
                     Integer.toString(extension.getMaxCallDepth())));
+            task.doFirst(ignored -> {
+                task.systemProperty("xh.xianhhh.constexpr.inline", Boolean.toString(extension.isInline()));
+                task.systemProperty("xh.xianhhh.constexpr.inlineMaxInstructions", Integer.toString(extension.getInlineMaxInstructions()));
+                task.systemProperty("xh.xianhhh.constexpr.inlineMaxGrowth", Integer.toString(extension.getInlineMaxGrowth()));
+                task.systemProperty("xh.xianhhh.constexpr.inlineExclude", extension.getInlineExclude());
+                task.systemProperty("xh.xianhhh.constexpr.inlineMaxAllocatedElements", Integer.toString(extension.getInlineMaxAllocatedElements()));
+                task.systemProperty("xh.xianhhh.constexpr.inlineMaxDepth", Integer.toString(extension.getInlineMaxDepth()));
+                task.systemProperty("xh.xianhhh.constexpr.inlineMaxSteps", Integer.toString(extension.getInlineMaxSteps()));
+                task.systemProperty("xh.xianhhh.constexpr.inlineTimeoutMillis", Integer.toString(extension.getInlineTimeoutMillis()));
+            });
             task.setClasspath(project.files(
                     codeSource(ConstExprBuildProcessor.class),
                     codeSource(ClassReader.class),

@@ -1,6 +1,7 @@
 package xh.xianhhh.processor;
 
 import xh.xianhhh.macro.ConstExpr;
+import xh.xianhhh.macro.CompileAssert;
 import xh.xianhhh.macro.In;
 import xh.xianhhh.macro.Out;
 import xh.xianhhh.macro.Ref;
@@ -17,7 +18,7 @@ import java.util.Map;
 import java.util.Set;
 
 @SupportedAnnotationTypes({"xh.xianhhh.macro.ConstExpr", "xh.xianhhh.macro.In",
-        "xh.xianhhh.macro.Out", "xh.xianhhh.macro.Ref"})
+        "xh.xianhhh.macro.Out", "xh.xianhhh.macro.Ref", "xh.xianhhh.macro.CompileAssert"})
 @SupportedOptions("xh.xianhhh.constexpr.checkLegit")
 public final class ConstExprAnnotationProcessor extends AbstractProcessor {
     @Override
@@ -27,6 +28,19 @@ public final class ConstExprAnnotationProcessor extends AbstractProcessor {
 
     @Override
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
+        for (Element element : round.getElementsAnnotatedWith(CompileAssert.class)) {
+            if (!(element instanceof ExecutableElement)) {
+                error(element, "@CompileAssert requires a concrete static boolean method with no parameters.");
+                continue;
+            }
+            ExecutableElement method = (ExecutableElement) element;
+            if (!method.getModifiers().contains(Modifier.STATIC)
+                    || method.getModifiers().contains(Modifier.NATIVE)
+                    || method.getModifiers().contains(Modifier.ABSTRACT)
+                    || method.getReturnType().getKind() != TypeKind.BOOLEAN
+                    || !method.getParameters().isEmpty())
+                error(element, "@CompileAssert requires a concrete static boolean method with no parameters.");
+        }
         for (Element parameter : round.getElementsAnnotatedWith(In.class)) validateReferenceParameter(parameter, false);
         for (Element parameter : round.getElementsAnnotatedWith(Out.class)) validateReferenceParameter(parameter, true);
         for (Element parameter : round.getElementsAnnotatedWith(Ref.class)) validateReferenceParameter(parameter, true);

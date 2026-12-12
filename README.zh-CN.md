@@ -4,7 +4,7 @@
 
 `MacroJava` 是编译后处理 Java 字节码的 Gradle 插件，提供 `@ConstExpr` 常量内联及 `GOTO`、`JUMP` 跳转。构建和运行插件需要 JDK 17；转换器保留输入 class 文件的版本，可处理 Java 8 及以上的字节码。
 
-运行示例与阅读指南见 [instance/README.md](instance/README.md)，支持按名称运行六组示例，并用 `check` 验证全部结果。
+运行示例与阅读指南见 [instance/README.md](instance/README.md)，支持按名称运行七组示例，并用 `check` 验证全部结果。
 
 ## 安装与使用
 
@@ -110,6 +110,30 @@ final class BuildValues {
 
 详细资料：[优化项对照](OPTIMIZATION_PASSES.zh-CN.md) · [示例项目](instance/src/main/java/xh/xianhhh/Main.java) · [项目许可证](LICENSE) · [第三方开源声明](THIRD_PARTY_NOTICES.zh-CN.md) · [CI 构建](.github/workflows/ci.yml)。
 
+## 编译期断言
+
+`@CompileAssert` 标记无参的 `static boolean` 方法。转换器在构建时执行方法体，即使代码中没有调用它；返回 `false` 或无法求值会使构建失败。无需再加 `@ConstExpr`，在 `SMART`、`TAG` 和 `checkLegit` 两种设置下都会检查。
+
+```java
+@ConstExpr("8080")
+private static int port;
+
+@CompileAssert(message = "端口必须在 1 到 65535 之间")
+private static boolean validPort() {
+    return port >= 1 && port <= 65535;
+}
+```
+
+条件使用普通 Java 语法，可以读取 `@ConstExpr` 字段、常量数组并调用可求值的辅助方法。配置检查可先用 `@ConstExpr(build = "...")` 读取构建配置，再在断言中检查。不能确定的运行期字段、抛出的异常或不支持的指令会报告“无法求值”，不会当作检查通过。
+
+声明错误由编译期处理器定位到方法；断言失败显示源文件、方法体首行、方法签名、自定义消息以及失败类型。没有调试行号时退回类名和方法名。同一类中的多个失败会一起报告。示例诊断：
+
+```text
+BuildChecks.java:12: error: @CompileAssert BuildChecks.validPort()Z: 端口必须在 1 到 65535 之间 (returned false)
+```
+
+只有当前转换输入中的断言会执行，不会扫描依赖 JAR 中所有检查。成功后移除注解，不向 `main` 或类初始化方法插入运行期调用；原方法可按普通裁剪规则保留或移除。此功能需要启用 MacroJava 字节码转换，单独运行 `javac` 只检查声明是否合法。完整示例见 [BuildChecks.java](instance/src/main/java/xh/xianhhh/BuildChecks.java)。
+
 ## 常量传播
 
 SMART 模式会直接折叠常量实参的 `Math`、`StrictMath` 标量数值方法（`random()` 除外），包括 `sin`、`fma`、`copySign` 等浮点方法。输出使用原始 `float`/`double` 常量位模式，保留负零和编译时计算得到的精度；`Math` 的平台相关结果以构建所用 JDK 为准。编译类路径中的第三方静态数值方法也可折叠，只要其字节码仅包含纯数值运算及可递归验证的纯调用。动态实参、可能抛异常的常量调用、有副作用或无法验证的方法会保留运行时调用。对于 `org.joml` 等库，这覆盖满足这些条件的数学辅助方法，并不承诺折叠任意对象操作。
@@ -205,6 +229,11 @@ JUMP.label("done");
 
 ### 显式 ReflectCall 调用
 
+构造对象可使用 `Example obj = ReflectCall.newInstance(Example.class, "(I)V", 7)`。类和构造器描述符必须是字面量；描述符返回类型必须为 `V`，API 返回新对象。转换生成 `NEW`、`DUP`、`INVOKESPECIAL <init>`，构造器按目标类精确匹配，不继承父类构造器。同类私有构造器可用；`checkAccessible` 控制构建时访问检查，JVM 访问规则仍然适用。接口、抽象类、枚举会被拒绝。参数按顺序求值一次，支持拆箱及合法拓宽；参数数量或类型不匹配抛出 `IllegalArgumentException`，构造器异常直接传播。无参调用可省略实参或传 `(Object[]) null`；数组作为单个参数须写 `(Object) array`。该入口独立于 `replaceReflection`，可在可求值的 `@ConstExpr` 对象构建中使用。
+
+字段写入使用返回 `void` 的 `ReflectCall.setStaticFieldValue(Example.class, "count", 42L)` 和 `ReflectCall.setFieldValue(Example.class, instance, "value", 7)`，分别生成 `PUTSTATIC`、`PUTFIELD`。仅支持非 `final` 字段；`checkAccessible` 同样适用。基本类型按包装类型拆箱并允许拓宽，不支持缩窄；引用字段接受兼容对象或 `null`。不兼容值（含基本类型的 `null`）抛出 `IllegalArgumentException`；空实例接收者抛出 `NullPointerException`，错误接收者类型抛出 `ClassCastException`。接收者和值保持从左到右、各求值一次。字段写入也独立于 `replaceReflection`，在 `@ConstExpr` 中写入编译期新建对象时可参与求值。
+
+
 `macroJava { checkAccessible = true }` 默认在构建时检查目标成员访问权限。设为 `false` 可跳过 `ReflectCall` 的这项检查；直接调用处理器时使用 `-Dxh.xianhhh.constexpr.checkAccessible=false`。该配置独立于 `replaceReflection`，不影响普通反射的运行时 `canAccess` 检查，也不会改变 JVM 访问规则：跨类访问私有成员仍可能在运行时抛出 `IllegalAccessError`。
 
 新增 `xh.xianhhh.macro.ReflectCall`，在 `SMART`、`TAG` 模式以及 constexpr 方法内均可使用：
@@ -278,3 +307,29 @@ macroJava {
 `mode = ConstExprMode.TAG` 只处理显式标记的方法；`mode = ConstExprMode.SMART` 会自动发现符合条件的静态方法。
 
 `maxArrayElements`、`stepsPerArrayElement`、`maxStepLimit` 的默认值分别为 `8_388_608`、`24`、`300_000_000`。`baseStepLimit` 默认为 `100_000_000`，可独立配置。直接使用 `ConstExprBuildProcessor` 时，可改用对应的 JVM 属性：`xh.xianhhh.constexpr.maxArrayElements`、`xh.xianhhh.constexpr.stepsPerArrayElement`、`xh.xianhhh.constexpr.maxStepLimit`、`xh.xianhhh.constexpr.shareTemplateArray`。`shareTemplateArray = true` 会直接返回共享的基本类型数组模板，不进行克隆；调用者必须将返回数组视为只读。
+
+## dev：可选实例内联与诊断
+
+`SMART` 自动尝试实例优化；`TAG` 在调用方类或方法添加 `@Inline`。`@KeepJava`、`@Inline(enabled = false)` 排除可选实例优化；显式 `@ConstExpr` 的校验规则不变。
+
+支持同一分配经局部变量、别名和分支后的精确类型追踪，展开继承方法、接口默认方法和带动态参数的方法。未逃逸对象的基础类型字段可替换为局部变量，支持分支中的字段修改。副作用分析区分纯计算、读取自身、修改自身和未知操作，可证明安全的 helper 参与常量求值。运行时展开保留构造、初始化及字段副作用。
+
+```groovy
+macroJava {
+    inline = true
+    inlineMaxInstructions = 128
+    inlineMaxGrowth = 1024
+    inlineMaxDepth = 32
+    inlineMaxSteps = 100000
+    inlineTimeoutMillis = 1000
+    inlineExclude = 'example.Service#hotMethod,example.generated.*'
+}
+```
+
+指令预算分别限制单个被展开方法和单个调用方的代码增长；深度、总执行步数和超时限制隔离求值会话。每个候选方法在副本上改写，ASM 验证和序列化通过后才提交。生成或验证失败保留该方法，不丢弃其他方法的结果；可变 receiver 和求值缓存不跨候选共享。
+
+构建报告旁新增 `main-inline.tsv`（dry-run 为 `main-dry-run-inline.tsv`），记录类、方法、源码行、指令位置、目标及原因，区分 `SUCCESS`、`INELIGIBLE`、`EVALUATION_FAILED`、`GENERATION_FAILED`、`VERIFICATION_FAILED`。`showProgress` 输出成功/跳过/回退汇总；并行 worker 合并同格式报告。
+
+仍然保守处理动态分派不确定、权限无法证明、同步方法、复杂异常处理、循环分配、多个对象来源及未知副作用。volatile 访问可随方法体移动，但不能用于消除对象的常量求值或标量替换。带静态初始化的类可以展开调用，同时保留分配以触发初始化。对象图结果目前保留运行时计算，不引入另一套序列化。
+
+运行 `instance/gradlew run --args=inline`，查看 `InlineExamples.java` 中动态参数、跨分支别名、可变字段、默认接口方法和逃逸身份示例。
