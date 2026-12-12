@@ -11,6 +11,7 @@ final class ConstExprBlackList {
 
     static boolean isUnsafe(Object value) {
         if (value == null) return false;
+        if (value instanceof ConstExprReflectiveField.Handle) return true;
         if (value instanceof Thread) return true;
         if (value instanceof Closeable) return true;
         if (value instanceof Channel) return true;

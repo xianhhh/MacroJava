@@ -153,6 +153,7 @@ public final class ConstExprTransformerTest {
         verifyMethodPruning();
         verifyInstancePruning();
         verifyPlacementMarkers();
+        ClassConstExprReflectionTest.verify();
         verifyAnalyzedBranches();
         verifyDependencyJarMethods();
         verifyInferredArrayShape();

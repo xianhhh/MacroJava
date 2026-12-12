@@ -19,6 +19,7 @@ final class ConstExprMethodEvaluator {
     private final Map<String, MethodNode> methods = new HashMap<>();
     private final Map<String, MethodNode> executableMethods = new HashMap<>();
     private final Map<String, ClassNode> knownClasses = new HashMap<>();
+    private String currentOwner;
     private final Set<String> unannotatedCalls = new HashSet<>();
     private final Map<String, ConstExprValue> fields;
     private final Map<String, ConstExprValue> fixed = new HashMap<>();
@@ -162,6 +163,8 @@ final class ConstExprMethodEvaluator {
     }
 
     ConstExprValue invoke(MethodInsnNode call, ConstExprValue receiver, List<ConstExprValue> arguments) {
+        if (ConstExprReflectiveField.supports(call, receiver))
+            return ConstExprReflectiveField.invoke(call, receiver, arguments, currentOwner, this::resolveClass);
         if (receiver != null && receiver.value instanceof ConstExprLambda) {
             return invokeLambda(call, (ConstExprLambda) receiver.value, arguments);
         }
@@ -208,6 +211,8 @@ final class ConstExprMethodEvaluator {
         int nextDepth = depth == null ? 1 : depth + 1;
         if (nextDepth > maxCallDepth) throw new ConstExprException("@ConstExpr method call depth exceeds the limit (" + maxCallDepth + "): " + call.name);
         CALL_DEPTH.set(nextDepth);
+        String previousOwner = currentOwner;
+        currentOwner = call.owner;
         try {
             ConstExprValue result = new ConstExprInterpreter(fields, ConstExprMethodEvaluator.this::invoke)
                     .execute(call.owner, method, receiver, arguments);
@@ -224,6 +229,7 @@ final class ConstExprMethodEvaluator {
             throw error.withFrame(call.owner, call.name, call.desc);
         }
         finally {
+            currentOwner = previousOwner;
             if (nextDepth <= 1) CALL_DEPTH.remove();
             else CALL_DEPTH.set(nextDepth - 1);
         }
@@ -292,6 +298,11 @@ final class ConstExprMethodEvaluator {
             if (inherited != null && (inherited.access & Opcodes.ACC_PRIVATE) == 0) return inherited;
         }
         return null;
+    }
+
+    private ClassNode resolveClass(String owner) {
+        ClassNode node = knownClasses.get(owner);
+        return node != null ? node : classPath == null ? null : classPath.resolve(owner);
     }
 
     private static boolean hasConstExprAnnotation(MethodNode method) {

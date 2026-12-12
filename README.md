@@ -189,6 +189,8 @@ When enabled, runtime `Method.invoke`, `Field.get/set`, and all eight primitive 
 
 ### Explicit ReflectCall markers
 
+Class-level `@ConstExpr` also folds calls through helpers using `Class.getDeclaredField/getField`, `Field.setAccessible`, and `Field.get/getX` when the named project/dependency field is `static final` with a class-file constant and its declaring class/superclasses require no runtime initialization. Resolution reads bytecode without loading or initializing the target. Mutable fields, inaccessible reads, narrowing conversions, and initialization-sensitive reads retain their runtime calls. This compile-time evaluation is independent of the optional runtime `replaceReflection` dispatch.
+
 `macroJava { checkAccessible = true }` enables build-time member accessibility checking (the default). Set it to `false` to skip that check for `ReflectCall`; direct processor invocations use `-Dxh.xianhhh.constexpr.checkAccessible=false`. This does not change JVM access rules: inaccessible runtime accesses can still throw `IllegalAccessError`. It is independent of `replaceReflection` and does not disable ordinary reflection's runtime `canAccess` checks.
 
 `xh.xianhhh.macro.ReflectCall` offers explicit direct calls in both `SMART` and `TAG` modes, including inside constexpr methods:
