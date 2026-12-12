@@ -15,9 +15,11 @@ import xh.xianhhh.macro.ConstExprMode
 
 macroJava {
     mode = ConstExprMode.TAG
-    checkLegit = false
+    checkLegit = true
     showProgress = false
-    checkAccessible = false
+    checkAccessible = true
+    // -PreplaceReflection=false demonstrates that explicit ReflectCall markers still work.
+    replaceReflection = providers.gradleProperty("replaceReflection").map { it.toBoolean() }.getOrElse(true)
 }
 
 application {
@@ -26,7 +28,7 @@ application {
 
 tasks.register('verifyRuntime', JavaExec) {
     group = 'verification'
-    description = 'Runs the independent ConstExpr runtime verification.'
+    description = 'Runs every example and its runtime assertions.'
     dependsOn tasks.named('classes')
     classpath = sourceSets.main.runtimeClasspath
     mainClass = application.mainClass

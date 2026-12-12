@@ -4,6 +4,8 @@
 
 `MacroJava` 是编译后处理 Java 字节码的 Gradle 插件，提供 `@ConstExpr` 常量内联及 `GOTO`、`JUMP` 跳转。构建和运行插件需要 JDK 17；转换器保留输入 class 文件的版本，可处理 Java 8 及以上的字节码。
 
+运行示例与阅读指南见 [instance/README.md](instance/README.md)，支持按名称运行六组示例，并用 `check` 验证全部结果。
+
 ## 安装与使用
 
 需要 JDK 17。新插件 ID 发布后，Gradle 会从 Gradle Plugin Portal 自动下载插件及其依赖，无需手动下载 JAR。在项目的 `settings.gradle` 中配置插件仓库：

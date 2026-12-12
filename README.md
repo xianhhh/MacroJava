@@ -4,6 +4,8 @@ English | [简体中文](README.zh-CN.md)
 
 MacroJava is a Gradle plugin that transforms Java bytecode after compilation. It provides `@ConstExpr` constant inlining and `GOTO`/`JUMP` branches. Building and running the plugin requires JDK 17. The transformer preserves the input class-file version and supports Java 8 or newer bytecode.
 
+See [instance/README.md](instance/README.md) for runnable examples, a reading guide, selecting individual examples, and verifying all six with `check`.
+
 ## Installation and usage
 
 Once this plugin ID is published, Gradle downloads the plugin and its dependencies from the Gradle Plugin Portal. Configure plugin repositories in `settings.gradle`:

@@ -4,37 +4,17 @@ import xh.xianhhh.macro.ConstExpr;
 import xh.xianhhh.macro.GOTO;
 import xh.xianhhh.macro.JUMP;
 
-import java.util.Random;
 
 @ConstExpr
 public class GOJUMP {
 
     public static void jumpV(){
-        double a;
-        JUMP.label("ahead");
-        a = (new Random().nextDouble() * Math.random())*2;
-        JUMP.label("head");
-        try {
-            JUMP.goTo("jmp");
-            a = 114514;
-            if(a >= 0){
-                JUMP.goTo("end");
-            }else{
-                JUMP.goTo("ahead");
-            }
-
-        }catch (Exception e){
-            e.printStackTrace();
-        }
-        JUMP.label("jmp");
-        if(a <= 1){
-            JUMP.goTo("r");
-        }
-        JUMP.goTo("head");
-        JUMP.label("end");
-        JUMP.label("r");
-        System.out.println("jumpV refM " + a);
-
+        int count = 0;
+        JUMP.label("again");
+        count++;
+        if (count < 3) JUMP.goTo("again");
+        if (count != 3) throw new AssertionError("JUMP loop result changed");
+        System.out.println("JUMP count=" + count);
     }
 
     public static void gotoV(){

@@ -49,5 +49,6 @@ public class InOutRef {
         System.out.println("Test Ref " + base + "\n");
         base += 1;
         System.out.println("Main " + base);
+        if (base != 134415) throw new AssertionError("parameter write-back changed: " + base);
     }
 }
