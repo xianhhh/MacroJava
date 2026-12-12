@@ -93,8 +93,8 @@ final class ScalarReplacement {
             for (Map.Entry<String, Integer> entry : slots.entrySet()) {
                 Type fieldType = Type.getType(descriptors.get(entry.getKey()));
                 ConstExprValue value = object.fields.get(entry.getKey());
-                Object literal = value == null ? zero(fieldType) : value.value;
-                initialization.add(new LdcInsnNode(literal));
+                if (value == null) value = new ConstExprValue(fieldType.getDescriptor(), zero(fieldType));
+                value.push(initialization);
                 initialization.add(new VarInsnNode(fieldType.getOpcode(Opcodes.ISTORE), entry.getValue()));
             }
             method.instructions.insertBefore(constructor, initialization);
@@ -108,6 +108,13 @@ final class ScalarReplacement {
                     replacement.add(new InsnNode(Opcodes.POP));
                     replacement.add(new VarInsnNode(fieldType.getOpcode(Opcodes.ILOAD), slot));
                 } else {
+                    if (fieldType.getSort() == Type.BYTE) replacement.add(new InsnNode(Opcodes.I2B));
+                    else if (fieldType.getSort() == Type.SHORT) replacement.add(new InsnNode(Opcodes.I2S));
+                    else if (fieldType.getSort() == Type.CHAR) replacement.add(new InsnNode(Opcodes.I2C));
+                    else if (fieldType.getSort() == Type.BOOLEAN) {
+                        replacement.add(new InsnNode(Opcodes.ICONST_1));
+                        replacement.add(new InsnNode(Opcodes.IAND));
+                    }
                     replacement.add(new VarInsnNode(fieldType.getOpcode(Opcodes.ISTORE), slot));
                     replacement.add(new InsnNode(Opcodes.POP));
                 }

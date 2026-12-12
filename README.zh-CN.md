@@ -4,7 +4,7 @@
 
 `MacroJava` 是编译后处理 Java 字节码的 Gradle 插件，提供 `@ConstExpr` 常量内联及 `GOTO`、`JUMP` 跳转。构建和运行插件需要 JDK 17；转换器保留输入 class 文件的版本，可处理 Java 8 及以上的字节码。
 
-运行示例与阅读指南见 [instance/README.md](instance/README.md)，支持按名称运行七组示例，并用 `check` 验证全部结果。
+运行示例与阅读指南见 [instance/README.md](instance/README.md)，支持按名称运行八组示例，并用 `check` 验证全部结果。
 
 ## 安装与使用
 
@@ -24,7 +24,7 @@ pluginManagement {
 ```groovy
 plugins {
     id 'java'
-    id 'io.github.xianhhh.macrojava' version '2.0.0'
+    id 'io.github.xianhhh.macrojava' version '2.0.1'
 }
 ```
 
@@ -322,6 +322,7 @@ macroJava {
     inlineMaxDepth = 32
     inlineMaxSteps = 100000
     inlineTimeoutMillis = 1000
+    inlineMaxAllocatedElements = 65536
     inlineExclude = 'example.Service#hotMethod,example.generated.*'
 }
 ```
@@ -330,6 +331,8 @@ macroJava {
 
 构建报告旁新增 `main-inline.tsv`（dry-run 为 `main-dry-run-inline.tsv`），记录类、方法、源码行、指令位置、目标及原因，区分 `SUCCESS`、`INELIGIBLE`、`EVALUATION_FAILED`、`GENERATION_FAILED`、`VERIFICATION_FAILED`。`showProgress` 输出成功/跳过/回退汇总；并行 worker 合并同格式报告。
 
-仍然保守处理动态分派不确定、权限无法证明、同步方法、复杂异常处理、循环分配、多个对象来源及未知副作用。volatile 访问可随方法体移动，但不能用于消除对象的常量求值或标量替换。带静态初始化的类可以展开调用，同时保留分配以触发初始化。对象图结果目前保留运行时计算，不引入另一套序列化。
+仍然保守处理动态分派不确定、权限无法证明、同步方法、复杂异常处理、循环分配、多个对象来源及未知副作用。volatile 访问可随方法体移动，但不能用于消除对象的常量求值或标量替换。仅包含常量赋值的静态初始化允许消除分配；带外部副作用的静态初始化保留分配以触发初始化。实例结果复用现有字符串、数组和对象图物化代码；支持的对象图保留共享引用和循环引用，每次运行时调用生成独立结果。无法安全物化的图保留运行时逻辑。
 
 运行 `instance/gradlew run --args=inline`，查看 `InlineExamples.java` 中动态参数、跨分支别名、可变字段、默认接口方法和逃逸身份示例。
+
+`inlineMaxAllocatedElements` 按一次会话累计对象及数组元素数量限制分配，用于限制求值内存增长；它不是 JVM 堆的精确字节数。静态调用也输出诊断。可选优化按方法隔离状态；不会将可变 receiver 按对象身份加入跨构建缓存。

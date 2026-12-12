@@ -205,7 +205,15 @@ public final class ConstExprTransformer {
         if (progressDetails != null) progressDetails.clear();
         ClassNode node = new ClassNode();
         new ClassReader(bytes).accept(node, ClassReader.SKIP_FRAMES);
-        if (hasGeneratedArtifacts(node)) return bytes;
+        if (hasGeneratedArtifacts(node)) {
+            // Do not rerun transformations on generated code, but still clean legacy markers.
+            ClassNode generated = new ClassNode();
+            new ClassReader(bytes).accept(generated, 0);
+            if (!removeAnnotations(generated)) return bytes;
+            ClassWriter writer = new ClassWriter(0);
+            generated.accept(writer);
+            return writer.toByteArray();
+        }
         generatedArrayOwner = node.name;
         generatedArrays.clear();
         arrayCloneMethods.clear();
@@ -750,6 +758,7 @@ public final class ConstExprTransformer {
         }
         int index = owner.methods.indexOf(method);
         Runnable restore = snapshotInlineArtifacts(owner);
+        int diagnosticsCheckpoint = InlineDiagnostics.checkpoint();
         Set<String> evaluated = new HashSet<>(EVALUATED_METHODS), callers = new HashSet<>(FOLDED_CALLERS);
         ConstExprMethodEvaluator originalEvaluator = METHODS;
         InlineMethodTransaction.Result result;
@@ -761,6 +770,7 @@ public final class ConstExprTransformer {
         if (result.failure == null) owner.methods.set(index, result.method);
         else {
             restore.run();
+            InlineDiagnostics.rollback(diagnosticsCheckpoint);
             EVALUATED_METHODS.clear(); EVALUATED_METHODS.addAll(evaluated);
             FOLDED_CALLERS.clear(); FOLDED_CALLERS.addAll(callers);
             InlineDiagnostics.record(owner.name, method.name + method.desc, -1, -1, "",
@@ -771,6 +781,16 @@ public final class ConstExprTransformer {
     private void transformMethod(ClassNode node, String sourceFile, MethodNode method, boolean directJump) {
         reusableLocalArrays.clear();
         String owner = node.name;
+        Map<MethodInsnNode, StaticInlineSite> staticSites = new LinkedHashMap<>();
+        int siteOffset = 0;
+        for (AbstractInsnNode instruction : method.instructions) {
+            if (instruction instanceof MethodInsnNode && instruction.getOpcode() == Opcodes.INVOKESTATIC) {
+                MethodInsnNode call = (MethodInsnNode) instruction;
+                if (!call.owner.startsWith("java/") && METHODS.contains(key(call.owner, call.name, call.desc)))
+                    staticSites.put(call, new StaticInlineSite(sourceLine(call), siteOffset));
+            }
+            siteOffset++;
+        }
         int originalInstructions = progressDetails == null ? 0 : opcodeCount(method);
         int originalBranches = progressDetails == null ? 0 : branchCount(method);
         boolean optimizeBody = !directJump && (MODE == ConstExprMode.SMART
@@ -854,6 +874,8 @@ public final class ConstExprTransformer {
                         value = coerceReference(METHODS.evaluate(call, values), Type.getReturnType(call.desc).getDescriptor());
                         EVALUATED_METHODS.add(key(call.owner, call.name, call.desc));
                     } catch (ConstExprException error) {
+                        StaticInlineSite site = staticSites.get(call);
+                        if (site != null) { site.failure = error.toString(); }
                         boolean recursiveVoid = "V".equals(Type.getReturnType(call.desc).getDescriptor())
                                 && key(call.owner, call.name, call.desc).equals(key(node.name, method.name, method.desc));
                         if (recursiveVoid || !CHECK_LEGIT
@@ -944,10 +966,27 @@ public final class ConstExprTransformer {
                         + originalBranches + "->" + currentBranches);
             }
         }
+        for (Map.Entry<MethodInsnNode, StaticInlineSite> entry : staticSites.entrySet()) {
+            MethodInsnNode call = entry.getKey();
+            StaticInlineSite site = entry.getValue();
+            boolean removed = method.instructions.indexOf(call) < 0;
+            InlineDiagnostics.record(owner, method.name + method.desc, site.line, site.offset,
+                    call.owner + "." + call.name + call.desc,
+                    removed ? InlineDiagnostics.Outcome.SUCCESS : site.failure == null
+                            ? InlineDiagnostics.Outcome.INELIGIBLE : InlineDiagnostics.Outcome.EVALUATION_FAILED,
+                    removed ? "static call folded or eliminated" : site.failure == null
+                            ? "arguments or result could not be safely materialized" : site.failure);
+        }
         // Removed blocks can invalidate local-variable label ranges in the original debug table.
         method.localVariables = null;
         method.visibleLocalVariableAnnotations = null;
         method.invisibleLocalVariableAnnotations = null;
+    }
+
+    private static final class StaticInlineSite {
+        final int line, offset;
+        String failure;
+        StaticInlineSite(int line, int offset) { this.line = line; this.offset = offset; }
     }
 
     private static int methodCallCount(MethodNode method) {
@@ -3508,7 +3547,14 @@ public final class ConstExprTransformer {
                 }
                 int scalars = new ScalarReplacement(ConstExprTransformer::resolveHierarchyClass, METHODS)
                         .apply(owner.name, candidate);
-                if (candidate.instructions.size() - initialSize > InlinePolicy.maxGrowth())
+                int growth = candidate.instructions.size() - initialSize;
+                for (int helper = methodCount; helper < owner.methods.size(); helper++) {
+                    int size = owner.methods.get(helper).instructions.size();
+                    if (size > InlinePolicy.maxBodyInstructions())
+                        throw new IllegalStateException("inline materialization helper exceeds instruction budget");
+                    growth += size;
+                }
+                if (growth > InlinePolicy.maxGrowth())
                     throw new IllegalStateException("inline instruction growth budget exceeded");
                 if (scalars > 0) successes.add(new String[] { "-1", "-1", owner.name,
                         "scalar-replaced " + scalars + " non-escaping allocation(s)" });
@@ -3835,35 +3881,50 @@ public final class ConstExprTransformer {
         return null;
     }
 
-    private static void removeAnnotations(ClassNode node) {
-        remove(node.visibleAnnotations, node.invisibleAnnotations);
-        removeTypes(node.visibleTypeAnnotations, node.invisibleTypeAnnotations);
+    private static boolean removeAnnotations(ClassNode node) {
+        boolean changed = remove(node.visibleAnnotations, node.invisibleAnnotations);
+        changed |= remove(node.visibleTypeAnnotations, node.invisibleTypeAnnotations);
         for (FieldNode field : node.fields) {
-            remove(field.visibleAnnotations, field.invisibleAnnotations);
-            removeTypes(field.visibleTypeAnnotations, field.invisibleTypeAnnotations);
+            changed |= remove(field.visibleAnnotations, field.invisibleAnnotations);
+            changed |= remove(field.visibleTypeAnnotations, field.invisibleTypeAnnotations);
+        }
+        if (node.recordComponents != null) for (RecordComponentNode component : node.recordComponents) {
+            changed |= remove(component.visibleAnnotations, component.invisibleAnnotations);
+            changed |= remove(component.visibleTypeAnnotations, component.invisibleTypeAnnotations);
         }
         for (MethodNode method : node.methods) {
-            remove(method.visibleAnnotations, method.invisibleAnnotations);
-            removeTypes(method.visibleTypeAnnotations, method.invisibleTypeAnnotations);
+            changed |= remove(method.visibleAnnotations, method.invisibleAnnotations);
+            changed |= remove(method.visibleTypeAnnotations, method.invisibleTypeAnnotations);
             if (method.visibleParameterAnnotations != null)
-                for (List<AnnotationNode> annotations : method.visibleParameterAnnotations) remove(annotations, null);
+                for (List<AnnotationNode> annotations : method.visibleParameterAnnotations)
+                    changed |= remove(annotations, null);
             if (method.invisibleParameterAnnotations != null)
-                for (List<AnnotationNode> annotations : method.invisibleParameterAnnotations) remove(null, annotations);
+                for (List<AnnotationNode> annotations : method.invisibleParameterAnnotations)
+                    changed |= remove(null, annotations);
+            changed |= remove(method.visibleLocalVariableAnnotations, method.invisibleLocalVariableAnnotations);
             for (TryCatchBlockNode block : method.tryCatchBlocks)
-                removeTypes(block.visibleTypeAnnotations, block.invisibleTypeAnnotations);
+                changed |= remove(block.visibleTypeAnnotations, block.invisibleTypeAnnotations);
             for (AbstractInsnNode instruction : method.instructions)
-                removeTypes(instruction.visibleTypeAnnotations, instruction.invisibleTypeAnnotations);
+                changed |= remove(instruction.visibleTypeAnnotations, instruction.invisibleTypeAnnotations);
         }
+        return changed;
     }
 
-    private static void removeTypes(List<TypeAnnotationNode> visible, List<TypeAnnotationNode> invisible) {
-        if (visible != null) visible.removeIf(annotation -> DESC.equals(annotation.desc));
-        if (invisible != null) invisible.removeIf(annotation -> DESC.equals(annotation.desc));
+    private static boolean remove(List<? extends AnnotationNode> visible, List<? extends AnnotationNode> invisible) {
+        boolean changed = false;
+        if (visible != null) changed |= visible.removeIf(annotation -> isCompileTimeAnnotation(annotation.desc));
+        if (invisible != null) changed |= invisible.removeIf(annotation -> isCompileTimeAnnotation(annotation.desc));
+        return changed;
     }
 
-    private static void remove(List<AnnotationNode> visible, List<AnnotationNode> invisible) {
-        if (visible != null) visible.removeIf(annotation -> DESC.equals(annotation.desc) || CompileAssertSupport.DESC.equals(annotation.desc));
-        if (invisible != null) invisible.removeIf(annotation -> DESC.equals(annotation.desc) || CompileAssertSupport.DESC.equals(annotation.desc));
+    private static boolean isCompileTimeAnnotation(String descriptor) {
+        // All macro consumers run before cleanup. Keep unrelated runtime annotations intact.
+        return DESC.equals(descriptor) || CompileAssertSupport.DESC.equals(descriptor)
+                || "Lxh/xianhhh/macro/In;".equals(descriptor)
+                || "Lxh/xianhhh/macro/Out;".equals(descriptor)
+                || "Lxh/xianhhh/macro/Ref;".equals(descriptor)
+                || "Lxh/xianhhh/macro/Inline;".equals(descriptor)
+                || "Lxh/xianhhh/macro/KeepJava;".equals(descriptor);
     }
 
     public static void clear() {

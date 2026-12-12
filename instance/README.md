@@ -15,6 +15,7 @@ Linux/macOS 使用 `./gradlew`。默认开启 `checkLegit`、`checkAccessible` �
 
 | 名称 | 源文件 | 看什么 |
 | --- | --- | --- |
+| `inline` | [InlineExamples.java](src/main/java/xh/xianhhh/InlineExamples.java) | 实例方法内联、动态参数、字段修改及保留运行期行为 |
 | `assertions` | [BuildChecks.java](src/main/java/xh/xianhhh/BuildChecks.java) | 无需运行期调用的编译期断言与自定义错误信息 |
 | `constexpr` | [ConstExprPipeline.java](src/main/java/xh/xianhhh/ConstExprPipeline.java) | 编译期生成表、数组、常量分支以及运行期编解码验证 |
 | `reflect-call` | [RefCall.java](src/main/java/xh/xianhhh/RefCall.java) | 七个显式入口：构造器、静态/实例方法、字段读取及写入 |
@@ -33,7 +34,7 @@ Linux/macOS 使用 `./gradlew`。默认开启 `checkLegit`、`checkAccessible` �
 
 ## 建议阅读顺序
 
-先读 `RefCall`（最小的七种调用），再读 `RefReplace`（类级常量求值），最后读 `ConstExprPipeline`（综合示例）。`check` 默认运行全部七组，成功时输出 `Examples OK: all`；任何断言失败都会让构建失败。
+先读 `RefCall`（最小的七种调用），再读 `RefReplace`（类级常量求值），最后读 `ConstExprPipeline`（综合示例）。`check` 默认运行全部八组，成功时输出 `Examples OK: all`；任何断言失败都会让构建失败。
 
 `ReflectCall` 会变成普通 JVM 成员指令。示例把私有字段和方法放在调用者自身类中，因此在 `checkAccessible = true` 下合法。关闭检查无法绕过 JVM 访问控制，跨类读取私有字段仍可能报 `IllegalAccessError`。
 
@@ -70,7 +71,7 @@ javap -c -p -classpath build/classes/java/main-macrojava xh.xianhhh.RefReplace
 
 ## English quick start
 
-From `instance`, run `./gradlew run --args="list"` to list examples, `./gradlew run --args="reflect-call"` to run one, or `./gradlew check` to verify all seven. On Windows use `gradlew.bat`. `check -PreplaceReflection=false` verifies the ordinary-reflection fallback while explicit `ReflectCall` markers still transform. The table above links each runnable source. Start with `RefCall`, then `RefReplace`, then `ConstExprPipeline`. Access checks are enabled; direct JVM instructions cannot bypass private access across classes. Use the `javap` commands above to inspect transformed bytecode.
+From `instance`, run `./gradlew run --args="list"` to list examples, `./gradlew run --args="reflect-call"` to run one, or `./gradlew check` to verify all eight. On Windows use `gradlew.bat`. `check -PreplaceReflection=false` verifies the ordinary-reflection fallback while explicit `ReflectCall` markers still transform. The table above links each runnable source. Start with `RefCall`, then `RefReplace`, then `ConstExprPipeline`. Access checks are enabled; direct JVM instructions cannot bypass private access across classes. Use the `javap` commands above to inspect transformed bytecode.
 
 ## Instance inline (dev)
 

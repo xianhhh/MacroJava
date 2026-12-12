@@ -92,6 +92,13 @@ final class ConstExprInterpreter {
                 FieldInsnNode field = (FieldInsnNode) instruction;
                 ConstExprValue value = stack.pop();
                 ConstExprHeapObject object = object(stack.pop(), owner, method);
+                switch (field.desc) {
+                    case "B": value = new ConstExprValue("B", (int) (byte) intValue(value.value)); break;
+                    case "S": value = new ConstExprValue("S", (int) (short) intValue(value.value)); break;
+                    case "C": value = new ConstExprValue("C", intValue(value.value) & 65535); break;
+                    case "Z": value = new ConstExprValue("Z", intValue(value.value) & 1); break;
+                    default: break;
+                }
                 object.fields.put(ConstExprTransformer.key(field.owner, field.name, field.desc), value);
                 continue;
             }

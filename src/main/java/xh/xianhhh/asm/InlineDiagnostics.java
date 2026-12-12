@@ -13,6 +13,8 @@ final class InlineDiagnostics {
         EVENTS.get().add(clean(owner) + "\t" + clean(method) + "\t" + line + "\t" + instruction
                 + "\t" + clean(target) + "\t" + outcome + "\t" + clean(reason));
     }
+    static int checkpoint() { return EVENTS.get().size(); }
+    static void rollback(int checkpoint) { EVENTS.get().subList(checkpoint, EVENTS.get().size()).clear(); }
     static List<String> snapshot() { return new ArrayList<>(EVENTS.get()); }
     static void merge(List<String> rows) { EVENTS.get().addAll(rows); }
     static void clear() { EVENTS.remove(); }
@@ -29,7 +31,7 @@ final class InlineDiagnostics {
             else if (outcome.equals("INELIGIBLE")) skipped++;
             else fallback++;
         }
-        return "instance inline: success=" + success + ", skipped=" + skipped + ", fallback=" + fallback;
+        return "inline: success=" + success + ", skipped=" + skipped + ", fallback=" + fallback;
     }
     private static String clean(String value) {
         return value == null ? "" : value.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ');

@@ -154,6 +154,7 @@ public final class ConstExprTransformerTest {
         verifyInstancePruning();
         verifyPlacementMarkers();
         InlineSafetyTest.verify();
+        MacroAnnotationCleanupTest.verify();
         ClassConstExprReflectionTest.verify();
         CompileAssertTest.verify();
         verifyAnalyzedBranches();
@@ -829,7 +830,7 @@ public final class ConstExprTransformerTest {
         Path source = directory.resolve("ReferenceParameters.java");
         Files.write(source, ("import xh.xianhhh.macro.*;\n"
                 + "public class ReferenceParameters {\n"
-                + "  static void add(@Ref int value) { value += 7; }\n"
+                + "  static void add(@Deprecated @Ref int value) { value += 7; }\n"
                 + "  static void assign(@Out int value) { value = 42; }\n"
                 + "  static void sum(@Out int value) { value = 1; for (int i = 0; i < 4; i++) value += i; }\n"
                 + "  static boolean outBoolean(@Out int value) { value = 21; return true; }\n"
@@ -854,6 +855,23 @@ public final class ConstExprTransformerTest {
                 System.getProperty("java.class.path"), "-d", directory.toString(), source.toString());
         if (status != 0) throw new AssertionError("reference parameter fixture compilation failed: " + status);
         byte[] input = Files.readAllBytes(directory.resolve("ReferenceParameters.class"));
+        // Exercise both parameter annotation attributes, including copied companions.
+        ClassNode annotatedInput = new ClassNode();
+        new ClassReader(input).accept(annotatedInput, 0);
+        for (MethodNode method : annotatedInput.methods) {
+            if (method.invisibleParameterAnnotations == null) continue;
+            if (method.visibleParameterAnnotations == null)
+                method.visibleParameterAnnotations = new java.util.List[method.invisibleParameterAnnotations.length];
+            for (int index = 0; index < method.invisibleParameterAnnotations.length; index++) {
+                if (method.invisibleParameterAnnotations[index] == null) continue;
+                if (method.visibleParameterAnnotations[index] == null)
+                    method.visibleParameterAnnotations[index] = new java.util.ArrayList<>();
+                method.visibleParameterAnnotations[index].addAll(method.invisibleParameterAnnotations[index]);
+            }
+        }
+        ClassWriter annotatedWriter = new ClassWriter(0);
+        annotatedInput.accept(annotatedWriter);
+        input = annotatedWriter.toByteArray();
         ConstExprTransformer.preScan(Collections.singletonList(input), Collections.<Path>emptyList(), true);
         byte[] output;
         try {
@@ -878,6 +896,25 @@ public final class ConstExprTransformerTest {
         assertResult("@In read", 6, fixture.getMethod("in").invoke(null));
         ClassNode referenceNode = new ClassNode();
         new ClassReader(output).accept(referenceNode, 0);
+        int preservedAnnotations = 0;
+        for (MethodNode method : referenceNode.methods) {
+            for (java.util.List<org.objectweb.asm.tree.AnnotationNode>[] parameters :
+                    java.util.Arrays.asList(method.visibleParameterAnnotations, method.invisibleParameterAnnotations)) {
+                if (parameters == null) continue;
+                for (java.util.List<org.objectweb.asm.tree.AnnotationNode> annotations : parameters) {
+                    if (annotations == null) continue;
+                    for (org.objectweb.asm.tree.AnnotationNode annotation : annotations) {
+                        if (annotation.desc.equals("Lxh/xianhhh/macro/In;")
+                                || annotation.desc.equals("Lxh/xianhhh/macro/Out;")
+                                || annotation.desc.equals("Lxh/xianhhh/macro/Ref;"))
+                            throw new AssertionError("reference marker retained on " + method.name + ": " + annotation.desc);
+                        if (annotation.desc.equals("Ljava/lang/Deprecated;")) preservedAnnotations++;
+                    }
+                }
+            }
+        }
+        if (preservedAnnotations != 2)
+            throw new AssertionError("unrelated annotations must survive on original and companion: " + preservedAnnotations);
         MethodNode outCaller = null;
         for (MethodNode candidate : referenceNode.methods)
             if ("out".equals(candidate.name)) outCaller = candidate;

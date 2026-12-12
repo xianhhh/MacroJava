@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 MacroJava is a Gradle plugin that transforms Java bytecode after compilation. It provides `@ConstExpr` constant inlining and `GOTO`/`JUMP` branches. Building and running the plugin requires JDK 17. The transformer preserves the input class-file version and supports Java 8 or newer bytecode.
 
-See [instance/README.md](instance/README.md) for runnable examples, a reading guide, selecting individual examples, and verifying all seven with `check`.
+See [instance/README.md](instance/README.md) for runnable examples, a reading guide, selecting individual examples, and verifying all eight with `check`.
 
 ## Installation and usage
 
@@ -24,7 +24,7 @@ Apply the plugin in `build.gradle`:
 ```groovy
 plugins {
     id 'java'
-    id 'io.github.xianhhh.macrojava' version '2.0.0'
+    id 'io.github.xianhhh.macrojava' version '2.0.1'
 }
 ```
 
@@ -292,6 +292,7 @@ macroJava {
     inlineMaxDepth = 32
     inlineMaxSteps = 100000
     inlineTimeoutMillis = 1000
+    inlineMaxAllocatedElements = 65536
     inlineExclude = 'example.Service#hotMethod,example.generated.*'
 }
 ```
@@ -300,6 +301,8 @@ These options bound callee size, per-caller growth, evaluation depth, total step
 
 `build/reports/macrojava/main-inline.tsv` records caller, source line, instruction, target and reason: `SUCCESS`, `INELIGIBLE`, `EVALUATION_FAILED`, `GENERATION_FAILED`, or `VERIFICATION_FAILED`. `showProgress` prints success/skip/fallback counts; worker reports merge deterministically.
 
-Uncertain dispatch/access, synchronized methods, complex exception handlers, loop allocations, ambiguous object origins and unknown effects remain at runtime. Volatile accesses may move with a body but do not participate in object-eliminating evaluation or scalar replacement. Classes with initialization may be expanded while retaining runtime allocation. Reference graphs currently retain runtime computation instead of introducing a second serializer.
+Uncertain dispatch/access, synchronized methods, complex exception handlers, loop allocations, ambiguous object origins and unknown effects remain at runtime. Volatile accesses may move with a body but do not participate in object-eliminating evaluation or scalar replacement. Literal-only static initialization may allow allocation elimination; observable initialization keeps runtime allocation. Instance results reuse the existing string, array and object-graph materializers, preserving supported shared/cyclic references and fresh results per runtime call. Unsupported graphs retain their runtime computation.
 
 Run `instance/gradlew run --args=inline` for dynamic arguments, aliases, mutable fields, interface defaults, exclusions and escaping identity.
+
+`inlineMaxAllocatedElements` limits cumulative objects/array elements in each optional evaluation session; this is an allocation growth bound, not an exact JVM heap byte count. Static calls also produce diagnostics. Optional transformations isolate evaluation state per method and do not introduce a cross-build cache keyed by mutable receiver identity.
