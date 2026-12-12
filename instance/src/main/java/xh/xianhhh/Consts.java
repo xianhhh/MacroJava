@@ -29,6 +29,37 @@ public class Consts {
     private static final double TWIN_PRIME = 0.6601618158468696;
     private static final double PLASTIC = 1.3247179572447460;
 
+    private static final double ANGLE_30 = PI / 6.0;
+    private static final double ANGLE_45 = PI / 4.0;
+    private static final double ANGLE_60 = PI / 3.0;
+    private static final double ANGLE_90 = PI / 2.0;
+    private static final double ANGLE_180 = PI;
+    private static final double ANGLE_270 = 3.0 * PI / 2.0;
+    private static final double ANGLE_360 = 2.0 * PI;
+
+    private static final double POSITIVE_INFINITY = Double.POSITIVE_INFINITY;
+    private static final double NEGATIVE_INFINITY = Double.NEGATIVE_INFINITY;
+    private static final double NaN = Double.NaN;
+    private static final double MAX_VALUE = Double.MAX_VALUE;
+    private static final double MIN_VALUE = Double.MIN_VALUE;
+    private static final double EPSILON = Double.MIN_NORMAL;
+
+    private static final double HALF = 0.5;
+    private static final double QUARTER = 0.25;
+    private static final double TENTH = 0.1;
+    private static final double HUNDREDTH = 0.01;
+    private static final double THOUSANDTH = 0.001;
+
+    private static final int ZERO = 0;
+    private static final int ONE = 1;
+    private static final int TWO = 2;
+    private static final int TEN = 10;
+    private static final int HUNDRED = 100;
+    private static final int THOUSAND = 1000;
+
+    private static final long FACT_10 = 3628800L;
+    private static final long FACT_20 = 2432902008176640000L;
+
     private Consts() {
     }
 }
